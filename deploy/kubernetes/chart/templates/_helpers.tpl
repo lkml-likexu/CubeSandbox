@@ -116,10 +116,6 @@ tolerations:
 {{- define "cube.pvmPlacement" -}}
 {{- $root := . -}}
 {{- $gateEnabled := eq (include "cube.startupGateEnabled" .) "true" -}}
-{{- with .Values.placement.pvm.nodeSelector }}
-nodeSelector:
-  {{- toYaml . | nindent 2 }}
-{{- end }}
 {{- with .Values.placement.pvm.affinity }}
 affinity:
   {{- toYaml . | nindent 2 }}

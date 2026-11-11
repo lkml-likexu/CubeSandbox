@@ -33,6 +33,13 @@ spec:
         {{- toYaml . | nindent 8 }}
         {{- end }}
     spec:
+      # The bundled PVM host packages and kvm_pvm module contract are x86_64
+      # only. Keep ARM nodes out until architecture-specific packages exist.
+      nodeSelector:
+        kubernetes.io/arch: amd64
+        {{- with .Values.placement.pvm.nodeSelector }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
       serviceAccountName: {{ include "cube.nodeServiceAccountName" . }}
       automountServiceAccountToken: true
       priorityClassName: {{ include "cube.pvmPriorityClassName" . }}

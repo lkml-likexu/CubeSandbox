@@ -1,7 +1,9 @@
 # PVM Kernel Configs
 
-This directory stores the vetted kernel `.config` files consumed by the PVM
-build scripts:
+This directory stores the vetted **x86_64-only** kernel `.config` files
+consumed by the current PVM build scripts. They do not build an arm64 PVM host
+kernel or the PE-format `arch/arm64/boot/Image` required by CubeSandbox's arm64
+direct-boot loader:
 
 - `pvm_host` is used by `deploy/pvm/build-pvm-host-kernel-pkg.sh` to build the
   host kernel package that enables `KVM_PVM`.
