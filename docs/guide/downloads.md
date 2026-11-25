@@ -29,7 +29,7 @@ wget https://github.com/TencentCloud/CubeSandbox/releases/download/v0.6.0/cube-s
 
 ## PVM deployment: download the host kernel package
 
-The host kernel package is the only artifact you download by hand for a PVM deployment — install it, reboot into the PVM kernel, and the machine gains KVM capability. The PVM *guest* kernel (`vmlinux-pvm`) already ships inside the one-click bundle and is activated by `CUBE_PVM_ENABLE=1` at install time. For the install, GRUB, and reboot steps see [PVM Deployment — Step 1](./pvm-deploy.md#step-1-install-the-pvm-host-kernel); this section only covers getting the package.
+For the supported amd64 PVM deployment, the host kernel package is the only artifact you download by hand: install it, reboot into the PVM kernel, and the machine gains KVM capability. The matching PVM *guest* kernel (`vmlinux-pvm`) ships in the amd64 one-click bundle and is activated by `CUBE_PVM_ENABLE=1`. Official arm64 bundles do not yet contain ARM PVM host or guest kernel artifacts. For the install, GRUB, and reboot steps see [PVM Deployment — Step 1](./pvm-deploy.md#step-1-install-the-pvm-host-kernel); this section only covers getting the package.
 
 The kernel package is published on dedicated `kernel-release-*` Releases — download it from the release page:
 

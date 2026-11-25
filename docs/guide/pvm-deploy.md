@@ -159,7 +159,7 @@ If you have a running Cube Sandbox installation using the standard kernel, **you
 ## Step 2: Install Cube Sandbox with PVM Enabled
 
 ::: tip Why `CUBE_PVM_ENABLE=1`?
-The release bundle ships two guest kernels: a standard one (`vmlinux`) and a PVM-optimized one (`vmlinux-pvm`). Setting `CUBE_PVM_ENABLE=1` tells the installer to use the PVM guest kernel as the active runtime kernel. Without this flag, the standard guest kernel is used and PVM has no effect.
+The amd64 release bundle ships ordinary (`vmlinux-bm`) and PVM-optimized (`vmlinux-pvm`) guest kernels. Setting `CUBE_PVM_ENABLE=1` switches the active `vmlinux` symlink to `vmlinux-pvm`; without it, the symlink targets `vmlinux-bm`. Official arm64 bundles do not yet include an ARM PVM guest kernel, so this documented deployment procedure is currently amd64-only.
 :::
 
 ### Option A: Online Install (Recommended)
@@ -215,7 +215,7 @@ grep CUBE_PVM_ENABLE .env   # Verify: expected CUBE_PVM_ENABLE=1
 The install log should contain:
 
 ```
-[one-click] CUBE_PVM_ENABLE=1, installed PVM guest kernel as .../cube-kernel-scf/vmlinux
+[one-click] CUBE_PVM_ENABLE=1, selected PVM guest kernel: .../cube-kernel-scf/vmlinux -> vmlinux-pvm
 ```
 
 ## Step 3: Verify the PVM Environment

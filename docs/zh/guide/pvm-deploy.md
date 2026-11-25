@@ -159,7 +159,7 @@ echo 'kvm_pvm' > /etc/modules-load.d/kvm-pvm.conf
 ## 第二步：安装 Cube Sandbox（启用 PVM）
 
 ::: tip 为什么需要 `CUBE_PVM_ENABLE=1`？
-发布包中包含两份 guest 内核：普通版（`vmlinux`）和 PVM 版（`vmlinux-pvm`）。`CUBE_PVM_ENABLE=1` 告知安装脚本将 PVM guest 内核覆盖安装为运行时使用的 `vmlinux`。不设置此变量则默认使用普通 guest 内核，PVM 不会生效。
+amd64 发布包包含普通版（`vmlinux-bm`）和 PVM 版（`vmlinux-pvm`）guest 内核。设置 `CUBE_PVM_ENABLE=1` 会将运行时 `vmlinux` 软链切换到 `vmlinux-pvm`；不设置时软链指向 `vmlinux-bm`。官方 arm64 发布包尚未包含 ARM PVM guest 内核，因此本文部署流程目前仅支持 amd64。
 :::
 
 ### 方式一：在线安装（推荐）
@@ -216,7 +216,7 @@ grep CUBE_PVM_ENABLE .env   # 期望：CUBE_PVM_ENABLE=1
 安装日志中应出现以下行：
 
 ```
-[one-click] CUBE_PVM_ENABLE=1, installed PVM guest kernel as .../cube-kernel-scf/vmlinux
+[one-click] CUBE_PVM_ENABLE=1, selected PVM guest kernel: .../cube-kernel-scf/vmlinux -> vmlinux-pvm
 ```
 
 ## 第三步：验证 PVM 环境

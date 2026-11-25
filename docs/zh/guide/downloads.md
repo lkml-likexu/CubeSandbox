@@ -29,7 +29,7 @@ wget https://cnb.cool/CubeSandbox/CubeSandbox/-/releases/download/v0.6.0/cube-sa
 
 ## PVM 部署：下载宿主机内核包
 
-PVM 部署中，唯一需要手动下载的就是宿主机内核包 —— 装上它、重启进入 PVM 内核即可获得 KVM 能力。PVM 的 guest 内核（`vmlinux-pvm`）已内置于一键部署包，安装时设 `CUBE_PVM_ENABLE=1` 即自动激活。安装、GRUB 配置与重启的完整步骤见 [PVM 部署 — 第一步](./pvm-deploy.md#第一步安装-pvm-宿主机内核)，本节只讲怎么拿到包。
+对于目前支持的 amd64 PVM 部署，唯一需要手动下载的是宿主机内核包：安装并重启进入 PVM 内核后，机器即可获得 KVM 能力。匹配的 PVM guest 内核（`vmlinux-pvm`）已内置于 amd64 一键部署包，安装时设置 `CUBE_PVM_ENABLE=1` 即可激活。官方 arm64 发布包尚未包含 ARM PVM host 或 guest kernel 制品。安装、GRUB 配置与重启的完整步骤见 [PVM 部署 — 第一步](./pvm-deploy.md#第一步安装-pvm-宿主机内核)，本节只讲如何获取安装包。
 
 内核包发布在专属的 `kernel-release-*` Release 上，直接到发布页下载：
 
