@@ -668,6 +668,13 @@ def test_fs_only_cold_boot_restart_keeps_files(
                     "multiplier": 1,
                     "maxRestarts": 2,
                 },
+                "livenessProbe": {
+                    "httpGet": {"path": "/health", "port": 49983},
+                    "initialDelaySecond": 1,
+                    "periodSecond": 1,
+                    "failureThreshold": 1,
+                    "probeTimeoutSecond": 1,
+                },
                 "timeout": 600,
             },
         )
@@ -762,6 +769,13 @@ _RESTART_CREATE = {
         "initialIntervalSecond": 1,
         "multiplier": 1,
         "maxRestarts": 3,
+    },
+    "livenessProbe": {
+        "httpGet": {"path": "/health", "port": 49983},
+        "initialDelaySecond": 1,
+        "periodSecond": 1,
+        "failureThreshold": 1,
+        "probeTimeoutSecond": 1,
     },
     "timeout": 600,
 }
