@@ -136,10 +136,6 @@ def mask_request_host_template_id(pytestconfig: pytest.Config):
         cube_api_url=pytestconfig.getoption("--cube-api-url"),
         cube_template_id=pytestconfig.getoption("--cube-template-id"),
     )
-    if "cubesandbox" not in base.backends:
-        yield None
-        return
-
     sdk_config = Config(api_url=base.cube_api_url)
     created_id: str | None = None
     try:
@@ -175,7 +171,6 @@ def mask_request_host_template_id(pytestconfig: pytest.Config):
 @pytest.fixture(autouse=True)
 def _apply_mask_request_host_template(
     request: pytest.FixtureRequest,
-    sdk_backend: str,
     mask_request_host_template_id: str | None,
 ):
     """Route sdk_sandbox creates onto the module template via marker.
@@ -183,8 +178,6 @@ def _apply_mask_request_host_template(
     Do not override session-scoped ``sdk_e2e_config`` (preflight depends on it).
     ``sandbox_template_id`` is the framework's supported per-test template override.
     """
-    if sdk_backend != "cubesandbox":
-        return
     if not mask_request_host_template_id:
         pytest.skip(
             "maskRequestHost proxy cases require provisioning a CubeSandbox "
