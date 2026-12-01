@@ -30,7 +30,19 @@ pub enum Error {
 
     /// Cannot create epoll context.
     #[error("Error creating epoll context: {0}")]
-    Epoll(#[source] io::Error),
+    EpollCreate(#[source] io::Error),
+
+    /// Cannot add the shutdown event to the epoll context.
+    #[error("Error adding shutdown event to epoll context: {0}")]
+    EpollAddKillEvent(#[source] io::Error),
+
+    /// Cannot add the input file to the epoll context.
+    #[error("Error adding input file to epoll context: {0}")]
+    EpollAddInput(#[source] io::Error),
+
+    /// Cannot wait for events from the epoll context.
+    #[error("Error waiting for epoll events: {0}")]
+    EpollWait(#[source] io::Error),
 
     /// Cannot handle the VM input stream.
     #[error("Error handling VM input: {0:?}")]
@@ -77,6 +89,26 @@ impl From<u64> for EpollDispatch {
     }
 }
 
+fn add_input_to_epoll(epoll_fd: i32, input_fd: i32, mode: &ConsoleOutputMode) -> Result<bool> {
+    if let Err(e) = epoll::ctl(
+        epoll_fd,
+        epoll::ControlOptions::EPOLL_CTL_ADD,
+        input_fd,
+        epoll::Event::new(epoll::Events::EPOLLIN, EpollDispatch::File as u64),
+    ) {
+        // Some TTY-like descriptors report isatty(3) success but cannot be
+        // monitored by epoll. Serial output remains usable without an input
+        // manager, so do not fail VM creation for this optional input path.
+        if *mode == ConsoleOutputMode::Tty && e.raw_os_error() == Some(libc::EPERM) {
+            warn!("TTY input does not support epoll; disabling serial input: {e}");
+            return Ok(false);
+        }
+        return Err(Error::EpollAddInput(e));
+    }
+
+    Ok(true)
+}
+
 pub struct SerialManager {
     #[cfg(target_arch = "x86_64")]
     serial: Arc<Mutex<Serial>>,
@@ -110,40 +142,41 @@ impl SerialManager {
                 }
             }
             ConsoleOutputMode::Tty => {
-                // If running on an interactive TTY then accept input
-                if unsafe { libc::isatty(libc::STDIN_FILENO) == 1 } {
-                    // Reopen stdin so setting O_NONBLOCK does not change the
-                    // file status flags shared with stdout.
-                    OpenOptions::new()
-                        .read(true)
-                        .custom_flags(libc::O_NONBLOCK)
-                        .open("/proc/self/fd/0")
-                        .map_err(Error::OpenInput)?
-                } else {
+                // Reopen stdin so setting O_NONBLOCK does not change the file
+                // status flags shared with stdout. Input is best-effort: keep
+                // serial output available if stdin cannot be reopened as a TTY.
+                let file = OpenOptions::new()
+                    .read(true)
+                    .custom_flags(libc::O_NONBLOCK)
+                    .open("/proc/self/fd/0")
+                    .map_err(Error::OpenInput)?;
+
+                // Validate the acquired descriptor rather than fd 0, which
+                // another thread could close and reuse while stdin is opened.
+                if unsafe { libc::isatty(file.as_raw_fd()) } != 1 {
                     return Ok(None);
                 }
+                file
             }
             _ => return Ok(None),
         };
 
-        let epoll_fd = epoll::create(true).map_err(Error::Epoll)?;
+        let epoll_fd = epoll::create(true).map_err(Error::EpollCreate)?;
+        // Own the descriptor immediately so every following error path closes it.
+        let epoll_file = unsafe { File::from_raw_fd(epoll_fd) };
         let kill_evt = EventFd::new(EFD_NONBLOCK).map_err(Error::EventFd)?;
 
         epoll::ctl(
-            epoll_fd,
+            epoll_file.as_raw_fd(),
             epoll::ControlOptions::EPOLL_CTL_ADD,
             kill_evt.as_raw_fd(),
             epoll::Event::new(epoll::Events::EPOLLIN, EpollDispatch::Kill as u64),
         )
-        .map_err(Error::Epoll)?;
+        .map_err(Error::EpollAddKillEvent)?;
 
-        epoll::ctl(
-            epoll_fd,
-            epoll::ControlOptions::EPOLL_CTL_ADD,
-            in_file.as_raw_fd(),
-            epoll::Event::new(epoll::Events::EPOLLIN, EpollDispatch::File as u64),
-        )
-        .map_err(Error::Epoll)?;
+        if !add_input_to_epoll(epoll_file.as_raw_fd(), in_file.as_raw_fd(), &mode)? {
+            return Ok(None);
+        }
 
         let mut pty_write_out = None;
         if mode == ConsoleOutputMode::Pty {
@@ -153,9 +186,6 @@ impl SerialManager {
             let buffer = SerialBuffer::new(Box::new(writer), write_out);
             serial.as_ref().lock().unwrap().set_out(Box::new(buffer));
         }
-
-        // Use 'File' to enforce closing on 'epoll_fd'
-        let epoll_file = unsafe { File::from_raw_fd(epoll_fd) };
 
         Ok(Some(SerialManager {
             serial,
@@ -237,7 +267,7 @@ impl SerialManager {
                                     // appropriate to retry, by calling into epoll_wait().
                                     continue;
                                 } else {
-                                    return Err(Error::Epoll(e));
+                                    return Err(Error::EpollWait(e));
                                 }
                             }
                         };
@@ -261,8 +291,13 @@ impl SerialManager {
                                 EpollDispatch::File => {
                                     if event.events & libc::EPOLLIN as u32 != 0 {
                                         let mut input = [0u8; 64];
-                                        let count =
-                                            in_file.read(&mut input).map_err(Error::ReadInput)?;
+                                        let count = match in_file.read(&mut input) {
+                                            Ok(count) => count,
+                                            Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                                                continue;
+                                            }
+                                            Err(e) => return Err(Error::ReadInput(e)),
+                                        };
 
                                         // Replace "\n" with "\r" to deal with Windows SAC (#1170)
                                         if count == 1 && input[0] == 0x0a {
@@ -317,5 +352,42 @@ impl Drop for SerialManager {
         if let Some(handle) = self.handle.take() {
             handle.join().ok();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{add_input_to_epoll, Error};
+    use crate::vm_config::ConsoleOutputMode;
+    use std::fs::File;
+    use std::os::fd::{AsRawFd, FromRawFd};
+
+    #[test]
+    fn tty_input_that_cannot_be_polled_is_optional() {
+        let epoll_fd = epoll::create(true).unwrap();
+        let epoll_file = unsafe { File::from_raw_fd(epoll_fd) };
+        let regular_file = File::open("/dev/null").unwrap();
+
+        assert!(!add_input_to_epoll(
+            epoll_file.as_raw_fd(),
+            regular_file.as_raw_fd(),
+            &ConsoleOutputMode::Tty,
+        )
+        .unwrap());
+    }
+
+    #[test]
+    fn pty_input_epoll_failure_remains_fatal() {
+        let epoll_fd = epoll::create(true).unwrap();
+        let epoll_file = unsafe { File::from_raw_fd(epoll_fd) };
+        let regular_file = File::open("/dev/null").unwrap();
+
+        let error = add_input_to_epoll(
+            epoll_file.as_raw_fd(),
+            regular_file.as_raw_fd(),
+            &ConsoleOutputMode::Pty,
+        )
+        .unwrap_err();
+        assert!(matches!(error, Error::EpollAddInput(_)));
     }
 }

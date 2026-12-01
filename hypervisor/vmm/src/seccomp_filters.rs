@@ -963,6 +963,52 @@ mod tests {
     };
 
     #[test]
+    fn strict_all_threads_filter_allows_serial_manager_epoll_operations() {
+        let filter = get_seccomp_filter(
+            &SeccompAction::KillProcess,
+            Thread::All,
+            HypervisorType::Kvm,
+        )
+        .unwrap();
+        let pid = unsafe { libc::fork() };
+        assert!(pid >= 0, "fork failed: {}", std::io::Error::last_os_error());
+
+        if pid == 0 {
+            if apply_filter(&filter).is_err() {
+                unsafe { libc::syscall(libc::SYS_exit, 3) };
+            }
+
+            let epoll_fd = unsafe { libc::epoll_create1(libc::EPOLL_CLOEXEC) };
+            let event_fd = unsafe { libc::eventfd(0, libc::EFD_NONBLOCK) };
+            let mut event = libc::epoll_event {
+                events: libc::EPOLLIN as u32,
+                u64: 1,
+            };
+            let ctl_result =
+                unsafe { libc::epoll_ctl(epoll_fd, libc::EPOLL_CTL_ADD, event_fd, &mut event) };
+            let mut events = [libc::epoll_event { events: 0, u64: 0 }];
+            let wait_result = unsafe { libc::epoll_wait(epoll_fd, events.as_mut_ptr(), 1, 0) };
+            let exit_code = if epoll_fd >= 0 && event_fd >= 0 && ctl_result == 0 && wait_result == 0
+            {
+                0
+            } else {
+                2
+            };
+            unsafe {
+                libc::syscall(libc::SYS_exit, exit_code);
+            }
+            unreachable!();
+        }
+
+        let mut status = 0;
+        assert_eq!(unsafe { libc::waitpid(pid, &mut status, 0) }, pid);
+        assert!(
+            libc::WIFEXITED(status) && libc::WEXITSTATUS(status) == 0,
+            "inherited all-threads filter rejected serial-manager epoll operations: wait status {status:#x}"
+        );
+    }
+
+    #[test]
     fn strict_vmm_parent_filter_allows_vsock_peer_credentials() {
         let (socket, _peer) = UnixStream::pair().unwrap();
         let parent_filter =
