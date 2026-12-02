@@ -112,6 +112,14 @@ pub enum Endpoint {
     File(File),
     FilePair(File, File),
     PtyPair(File, File),
+    /// Host terminal output and optional input.
+    ///
+    /// Some terminal-like descriptors, including those exposed by the
+    /// ubuntu 7.0.0-2018-nvidia-bos-64k environment, pass isatty(3) but cannot
+    /// be monitored by epoll. Keeping this variant distinct lets the console
+    /// disable only that optional input without hiding failures on pipes or
+    /// PTYs, while preserving console output.
+    TtyPair(File, File),
     Null,
 }
 
@@ -121,6 +129,7 @@ impl Endpoint {
             Self::File(f) => Some(f),
             Self::FilePair(f, _) => Some(f),
             Self::PtyPair(f, _) => Some(f),
+            Self::TtyPair(f, _) => Some(f),
             Self::Null => None,
         }
     }
@@ -130,12 +139,17 @@ impl Endpoint {
             Self::File(_) => None,
             Self::FilePair(_, f) => Some(f),
             Self::PtyPair(_, f) => Some(f),
+            Self::TtyPair(_, f) => Some(f),
             Self::Null => None,
         }
     }
 
     fn is_pty(&self) -> bool {
         matches!(self, Self::PtyPair(_, _))
+    }
+
+    fn is_tty(&self) -> bool {
+        matches!(self, Self::TtyPair(_, _))
     }
 }
 
@@ -149,8 +163,43 @@ impl Clone for Endpoint {
             Self::PtyPair(f_out, f_in) => {
                 Self::PtyPair(f_out.try_clone().unwrap(), f_in.try_clone().unwrap())
             }
+            Self::TtyPair(f_out, f_in) => {
+                Self::TtyPair(f_out.try_clone().unwrap(), f_in.try_clone().unwrap())
+            }
             Self::Null => Self::Null,
         }
+    }
+}
+
+fn tty_input_hung_up(endpoint: &Endpoint, events: u32) -> bool {
+    endpoint.is_tty() && events & (libc::EPOLLHUP | libc::EPOLLERR) as u32 != 0
+}
+
+fn add_input_event(
+    helper: &mut EpollHelper,
+    endpoint: &Endpoint,
+) -> result::Result<bool, EpollHelperError> {
+    let Some(in_file) = endpoint.in_file() else {
+        return Ok(false);
+    };
+
+    let mut events = epoll::Events::EPOLLIN;
+    if endpoint.is_pty() {
+        events |= epoll::Events::EPOLLONESHOT;
+    }
+
+    match helper.add_event_custom(in_file.as_raw_fd(), FILE_EVENT, events) {
+        Ok(()) => Ok(true),
+        // Host TTY input is optional. Some terminal-like descriptors report
+        // isatty(3) success but reject EPOLL_CTL_ADD with EPERM. Keep output
+        // and the VM alive, as the serial input path does.
+        Err(EpollHelperError::Ctl(e))
+            if endpoint.is_tty() && e.raw_os_error() == Some(libc::EPERM) =>
+        {
+            warn!("TTY input does not support epoll; disabling virtio-console input: {e}");
+            Ok(false)
+        }
+        Err(e) => Err(e),
     }
 }
 
@@ -308,14 +357,7 @@ impl ConsoleEpollHandler {
         if let Some(resize_pipe) = self.resize_pipe.as_ref() {
             helper.add_event(resize_pipe.as_raw_fd(), RESIZE_EVENT)?;
         }
-        if let Some(in_file) = self.endpoint.in_file() {
-            let mut events = epoll::Events::EPOLLIN;
-            if self.endpoint.is_pty() {
-                events |= epoll::Events::EPOLLONESHOT;
-            }
-            helper.add_event_custom(in_file.as_raw_fd(), FILE_EVENT, events)?;
-            self.file_event_registered = true;
-        }
+        self.file_event_registered = add_input_event(&mut helper, &self.endpoint)?;
 
         // In case of PTY, we want to be able to detect a connection on the
         // other end of the PTY. This is done by detecting there's no event
@@ -444,7 +486,19 @@ impl EpollHelperHandler for ConsoleEpollHandler {
                 self.resizer.update_console_size();
             }
             FILE_EVENT => {
-                if event.events & libc::EPOLLIN as u32 != 0 {
+                // Unlike a reconnectable PTY endpoint, a host TTY that hangs
+                // up cannot provide more input. Remove its level-triggered
+                // HUP/ERR event to avoid spinning while preserving output.
+                if tty_input_hung_up(&self.endpoint, event.events) {
+                    if let Some(in_file) = self.endpoint.in_file() {
+                        helper.del_event_custom(
+                            in_file.as_raw_fd(),
+                            FILE_EVENT,
+                            epoll::Events::EPOLLIN,
+                        )?;
+                    }
+                    self.file_event_registered = false;
+                } else if event.events & libc::EPOLLIN as u32 != 0 {
                     let mut input = [0u8; 64];
                     if let Some(ref mut in_file) = self.endpoint.in_file() {
                         if let Ok(count) = in_file.read(&mut input) {
@@ -795,6 +849,80 @@ impl VirtioDevice for Console {
 
     fn set_access_platform(&mut self, access_platform: Arc<dyn AccessPlatform>) {
         self.common.set_access_platform(access_platform)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{add_input_event, tty_input_hung_up, Endpoint};
+    use crate::epoll_helper::EpollHelperError;
+    use crate::EpollHelper;
+    use std::fs::File;
+    use vmm_sys_util::eventfd::EventFd;
+
+    fn epoll_helper() -> EpollHelper {
+        let kill_evt = EventFd::new(libc::EFD_NONBLOCK).unwrap();
+        let pause_evt = EventFd::new(libc::EFD_NONBLOCK).unwrap();
+        EpollHelper::new(&kill_evt, &pause_evt).unwrap()
+    }
+
+    fn null_pair() -> (File, File) {
+        (
+            File::create("/dev/null").unwrap(),
+            File::open("/dev/null").unwrap(),
+        )
+    }
+
+    #[test]
+    fn tty_input_that_cannot_be_polled_is_optional() {
+        let mut helper = epoll_helper();
+        let (output, input) = null_pair();
+
+        assert!(!add_input_event(&mut helper, &Endpoint::TtyPair(output, input)).unwrap());
+    }
+
+    #[test]
+    fn tty_hangup_or_error_disables_input() {
+        let (output, input) = null_pair();
+        let endpoint = Endpoint::TtyPair(output, input);
+
+        assert!(tty_input_hung_up(&endpoint, libc::EPOLLHUP as u32));
+        assert!(tty_input_hung_up(&endpoint, libc::EPOLLERR as u32));
+        assert!(!tty_input_hung_up(&endpoint, libc::EPOLLIN as u32));
+    }
+
+    #[test]
+    fn non_tty_hangup_does_not_disable_input() {
+        let (output, input) = null_pair();
+        let endpoint = Endpoint::FilePair(output, input);
+
+        assert!(!tty_input_hung_up(&endpoint, libc::EPOLLHUP as u32));
+    }
+
+    #[test]
+    fn non_tty_input_epoll_failure_remains_fatal() {
+        let mut helper = epoll_helper();
+        let (output, input) = null_pair();
+
+        let error = add_input_event(&mut helper, &Endpoint::FilePair(output, input)).unwrap_err();
+        assert!(matches!(
+            error,
+            EpollHelperError::Ctl(ref error)
+                if error.raw_os_error() == Some(libc::EPERM)
+        ));
+    }
+
+    #[test]
+    fn pty_input_epoll_failure_remains_fatal() {
+        let mut helper = epoll_helper();
+        let (output, input) = null_pair();
+
+        let error = add_input_event(&mut helper, &Endpoint::PtyPair(output, input)).unwrap_err();
+        assert!(matches!(
+            error,
+            EpollHelperError::Ctl(ref error)
+                if error.raw_os_error() == Some(libc::EPERM)
+        ));
     }
 }
 

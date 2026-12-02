@@ -2027,19 +2027,21 @@ impl DeviceManager {
                 // SAFETY: stdout is valid and owned solely by us.
                 let stdout = unsafe { File::from_raw_fd(stdout) };
 
-                // If an interactive TTY then we can accept input
-                // SAFETY: FFI call. Trivially safe.
-                if unsafe { libc::isatty(libc::STDIN_FILENO) == 1 } {
-                    // SAFETY: FFI call to dup. Trivially safe.
-                    let stdin = unsafe { libc::dup(libc::STDIN_FILENO) };
-                    if stdin == -1 {
-                        return vmm_sys_util::errno::errno_result()
-                            .map_err(DeviceManagerError::DupFd);
-                    }
-                    // SAFETY: stdin is valid and owned solely by us.
-                    let stdin = unsafe { File::from_raw_fd(stdin) };
+                // Duplicate first and validate the acquired descriptor so a
+                // concurrent close/reuse of fd 0 cannot attach unrelated input.
+                // TTY input is best-effort and may later be disabled if epoll
+                // cannot monitor it; console output remains available.
+                // SAFETY: FFI call to dup. Trivially safe.
+                let stdin = unsafe { libc::dup(libc::STDIN_FILENO) };
+                if stdin == -1 {
+                    return vmm_sys_util::errno::errno_result().map_err(DeviceManagerError::DupFd);
+                }
+                // SAFETY: stdin is valid and owned solely by us.
+                let stdin = unsafe { File::from_raw_fd(stdin) };
 
-                    Endpoint::FilePair(stdout, stdin)
+                // SAFETY: FFI call with a valid owned descriptor.
+                if unsafe { libc::isatty(stdin.as_raw_fd()) == 1 } {
+                    Endpoint::TtyPair(stdout, stdin)
                 } else {
                     Endpoint::File(stdout)
                 }
