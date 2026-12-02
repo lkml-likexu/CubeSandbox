@@ -11,7 +11,11 @@ another sandbox is torn down, so the E2E harness retries with exponential
 backoff instead of failing the whole run.
 
 Only capacity errors are retried; every other failure (bad template, auth,
-``ImportError`` for a missing SDK, …) propagates immediately.
+``ImportError`` for a missing SDK, …) propagates immediately. In particular,
+an HTTP 408 from ``Sandbox.create`` is not safe to retry: the API timeout can
+expire after CubeMaster accepted the create, and neither the endpoint nor the
+SDK supplies an idempotency key for recovering that ambiguous result. Blindly
+issuing another POST could therefore leak a duplicate sandbox.
 
 Verified wire shape (why the message markers below are reliable). The full path
 of a saturated create, traced through source rather than assumed:
@@ -76,6 +80,10 @@ _CAPACITY_MARKERS = (
 
 def is_capacity_error(exc: BaseException) -> bool:
     """Return ``True`` when ``exc`` looks like a transient out-of-capacity error."""
+    # A timed-out create has an ambiguous outcome even if its body happens to
+    # mention capacity. Retrying the non-idempotent POST can leak a duplicate.
+    if getattr(exc, "status_code", None) == 408:
+        return False
     code = getattr(exc, "code", None)
     if code is None:
         code = getattr(exc, "error_code", None)

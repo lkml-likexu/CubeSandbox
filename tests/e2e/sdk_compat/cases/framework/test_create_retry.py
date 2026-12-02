@@ -114,6 +114,20 @@ def test_is_capacity_error_ignores_status_code_500() -> None:
     assert is_capacity_error(exc) is False
 
 
+def test_http_408_create_is_not_retried(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A create timeout is ambiguous and a second POST could leak a sandbox."""
+    _no_sleep(monkeypatch)
+    calls = {"n": 0}
+
+    def create() -> str:
+        calls["n"] += 1
+        raise _ApiError("Request timeout: no more resource", status_code=408)
+
+    with pytest.raises(_ApiError, match="Request timeout"):
+        create_with_capacity_retry(create, retries=5, backoff=2, backoff_max=30)
+    assert calls["n"] == 1
+
+
 def test_is_capacity_error_requires_code_word_boundary() -> None:
     # 130597 embedded in a larger id must NOT be misread as the capacity code.
     assert is_capacity_error(Exception("sandbox sbx-1305971 failed")) is False

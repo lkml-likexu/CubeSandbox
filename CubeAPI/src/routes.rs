@@ -25,6 +25,12 @@ use crate::{
 
 const DEFAULT_ROUTE_TIMEOUT: Duration = Duration::from_secs(30);
 
+/// Sandbox creation can spend CubeMaster's full 600 s default
+/// `create_timeout_insec` budget while scheduling and starting the guest. Keep
+/// transport headroom after that deadline; cutting the HTTP request short leaves
+/// an ambiguous create that cannot safely be retried.
+const CREATE_ROUTE_TIMEOUT: Duration = Duration::from_secs(660);
+
 /// Pause / Resume / Connect share Master↔Cubelet Pause budget
 /// (`pauseCubeletRPCTimeout` = 120s).
 const PAUSE_RESUME_ROUTE_TIMEOUT: Duration = Duration::from_secs(120);
@@ -54,6 +60,10 @@ pub fn build_router(state: AppState) -> Router {
         Router::new().merge(build_e2b_router(&state, auth_configured)),
         DEFAULT_ROUTE_TIMEOUT,
     );
+    let create_router = apply_http_layers(
+        Router::new().merge(build_e2b_create_router(&state, auth_configured)),
+        CREATE_ROUTE_TIMEOUT,
+    );
     let pause_resume_router = apply_http_layers(
         Router::new().merge(build_e2b_pause_resume_router(&state, auth_configured)),
         PAUSE_RESUME_ROUTE_TIMEOUT,
@@ -70,6 +80,7 @@ pub fn build_router(state: AppState) -> Router {
     // Assign the request ID before tracing the full request.
     Router::new()
         .merge(standard_router)
+        .merge(create_router)
         .merge(pause_resume_router)
         .merge(snapshot_long_router)
         .merge(fork_router)
@@ -97,9 +108,7 @@ fn build_e2b_snapshot_long_router(state: &AppState, auth_configured: bool) -> Ro
 fn build_sandbox_routes(state: &AppState, auth_configured: bool) -> Router<AppState> {
     let routes = Router::new()
         .route("/sandboxes", get(sandboxes::list_sandboxes))
-        .route("/sandboxes", post(sandboxes::create_sandbox))
         .route("/v2/sandboxes", get(sandboxes::list_sandboxes_v2))
-        .route("/v2/sandboxes", post(sandboxes::create_sandbox_v2))
         .route("/sandboxes/:sandboxID", get(sandboxes::get_sandbox))
         .route(
             "/sandboxes/:sandboxID/exposed-ports/:containerPort",
@@ -127,6 +136,18 @@ fn build_sandbox_routes(state: &AppState, auth_configured: bool) -> Router<AppSt
             post(sandboxes::refresh_sandbox),
         )
         .route("/snapshots", get(snapshots::list_snapshots));
+
+    with_auth_and_rate_limit(routes, state, auth_configured)
+}
+
+/// Sandbox creation uses CubeMaster's create budget plus transport headroom. A
+/// 30 s HTTP timeout can fire while CubeMaster and Cubelet continue creating
+/// the sandbox, and the client cannot safely retry the resulting ambiguous POST
+/// without idempotency.
+fn build_e2b_create_router(state: &AppState, auth_configured: bool) -> Router<AppState> {
+    let routes = Router::new()
+        .route("/sandboxes", post(sandboxes::create_sandbox))
+        .route("/v2/sandboxes", post(sandboxes::create_sandbox_v2));
 
     with_auth_and_rate_limit(routes, state, auth_configured)
 }
@@ -942,6 +963,46 @@ mod tests {
         // /long has a long timeout and the handler only sleeps 200ms, so it
         // must succeed.  This proves the long router's layer is also intact.
         server.get("/long").await.assert_status_ok();
+    }
+
+    /// Verifies that both sandbox-create endpoints use their dedicated create
+    /// budget rather than the 30 s standard budget. The scaled-down topology
+    /// keeps the regression test fast while exercising the same method/path
+    /// split as `build_router`.
+    #[tokio::test]
+    async fn sandbox_create_uses_create_router_timeout() {
+        use axum::{routing::get, Router};
+        use std::time::Duration;
+        use tower::ServiceBuilder;
+        use tower_http::timeout::TimeoutLayer;
+
+        async fn slow_handler() -> &'static str {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            "ok"
+        }
+
+        let standard = Router::new()
+            .route("/sandboxes", get(slow_handler))
+            .route("/v2/sandboxes", get(slow_handler))
+            .layer(ServiceBuilder::new().layer(TimeoutLayer::new(Duration::from_millis(50))));
+        let create = Router::new()
+            .route("/sandboxes", post(slow_handler))
+            .route("/v2/sandboxes", post(slow_handler))
+            .layer(ServiceBuilder::new().layer(TimeoutLayer::new(Duration::from_secs(5))));
+
+        let server = TestServer::new(Router::new().merge(standard).merge(create))
+            .expect("router should build");
+
+        server.post("/sandboxes").await.assert_status_ok();
+        server.post("/v2/sandboxes").await.assert_status_ok();
+        assert_eq!(
+            server.get("/sandboxes").await.status_code(),
+            StatusCode::REQUEST_TIMEOUT,
+        );
+        assert_eq!(
+            server.get("/v2/sandboxes").await.status_code(),
+            StatusCode::REQUEST_TIMEOUT,
+        );
     }
 
     /// Verifies that `DELETE /templates/:id` is mounted on the long-budget
