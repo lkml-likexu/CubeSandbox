@@ -800,11 +800,13 @@ def test_stable_period_clears_count_without_another_exit(sdk_sandbox, sdk_e2e_co
     re-evaluated the window at the top of the restart loop, i.e. after that
     crash.
 
-    This case removes the second crash. It crashes once, waits for the restart
-    to land so restartCount is 1, and then stays quiet for longer than the
-    stable window. Only a node that evaluates stability on its own clock returns
-    the budget here; one that waits for the next exit keeps restartCount == 1
-    forever and this times out.
+    This case removes the second crash. It crashes once, waits for a restart
+    to land with a nonzero consumed retry budget, and then stays quiet for
+    longer than the stable window. A replacement that fails its readiness probe
+    can consume more than one retry, so requiring exactly one makes the test
+    miss the successful Running state on slower hosts. Only a node that evaluates
+    stability on its own clock returns the budget here; one that waits for the
+    next exit keeps restartCount nonzero forever and this times out.
     """
     sandbox_id = sdk_sandbox.sandbox_id
     wait_until_data_plane_ready(
@@ -818,10 +820,10 @@ def test_stable_period_clears_count_without_another_exit(sdk_sandbox, sdk_e2e_co
         sdk_sandbox,
         lambda item: bool(item)
         and item.get("restartState") == "Running"
-        and _count(item) == 1,
+        and _count(item) >= 1,
         timeout=sdk_e2e_config.restart_policy_wait,
     )
-    assert _count(restarted) == 1, f"sandbox={sandbox_id} restarted={restarted!r}"
+    assert _count(restarted) >= 1, f"sandbox={sandbox_id} restarted={restarted!r}"
 
     # No further crash from here on. The count must reach 0 purely because time
     # passed, which is what the stabilizer is for.
