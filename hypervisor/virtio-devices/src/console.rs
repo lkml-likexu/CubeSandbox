@@ -114,9 +114,9 @@ pub enum Endpoint {
     PtyPair(File, File),
     /// Host terminal output and optional input.
     ///
-    /// Some terminal-like descriptors, including those exposed by the
-    /// ubuntu 7.0.0-2018-nvidia-bos-64k environment, pass isatty(3) but cannot
-    /// be monitored by epoll. Keeping this variant distinct lets the console
+    /// Observed on NVIDIA Vera with the 6.6.119 host kernel (but not with
+    /// 7.0.0-2018-nvidia-bos): some terminal-like descriptors pass isatty(3)
+    /// but cannot be monitored by epoll. Keeping this variant distinct lets the console
     /// disable only that optional input without hiding failures on pipes or
     /// PTYs, while preserving console output.
     TtyPair(File, File),

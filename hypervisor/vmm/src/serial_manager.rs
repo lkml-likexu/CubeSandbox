@@ -89,6 +89,10 @@ impl From<u64> for EpollDispatch {
     }
 }
 
+fn tty_input_hung_up(mode: &ConsoleOutputMode, events: u32) -> bool {
+    *mode == ConsoleOutputMode::Tty && events & (libc::EPOLLHUP | libc::EPOLLERR) as u32 != 0
+}
+
 fn add_input_to_epoll(epoll_fd: i32, input_fd: i32, mode: &ConsoleOutputMode) -> Result<bool> {
     if let Err(e) = epoll::ctl(
         epoll_fd,
@@ -234,6 +238,11 @@ impl SerialManager {
         let mut in_file = self.in_file.try_clone().map_err(Error::FileClone)?;
         let serial = self.serial.clone();
         let pty_write_out = self.pty_write_out.clone();
+        let mode = if pty_write_out.is_some() {
+            ConsoleOutputMode::Pty
+        } else {
+            ConsoleOutputMode::Tty
+        };
 
         // In case of PTY, we want to be able to detect a connection on the
         // other end of the PTY. This is done by detecting there's no event
@@ -291,25 +300,29 @@ impl SerialManager {
                                 EpollDispatch::File => {
                                     if event.events & libc::EPOLLIN as u32 != 0 {
                                         let mut input = [0u8; 64];
-                                        let count = match in_file.read(&mut input) {
-                                            Ok(count) => count,
-                                            Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
-                                                continue;
+                                        match in_file.read(&mut input) {
+                                            Ok(count) => {
+                                                // Replace "\n" with "\r" to deal with Windows SAC (#1170)
+                                                if count == 1 && input[0] == 0x0a {
+                                                    input[0] = 0x0d;
+                                                }
+
+                                                serial
+                                                    .as_ref()
+                                                    .lock()
+                                                    .unwrap()
+                                                    .queue_input_bytes(&input[..count])
+                                                    .map_err(Error::QueueInput)?;
                                             }
+                                            Err(e) if e.kind() == io::ErrorKind::WouldBlock => {}
                                             Err(e) => return Err(Error::ReadInput(e)),
-                                        };
-
-                                        // Replace "\n" with "\r" to deal with Windows SAC (#1170)
-                                        if count == 1 && input[0] == 0x0a {
-                                            input[0] = 0x0d;
                                         }
-
-                                        serial
-                                            .as_ref()
-                                            .lock()
-                                            .unwrap()
-                                            .queue_input_bytes(&input[..count])
-                                            .map_err(Error::QueueInput)?;
+                                    }
+                                    // A host TTY cannot reconnect. Stop this optional
+                                    // input worker instead of repeatedly waking on a
+                                    // level-triggered HUP/ERR; serial output is independent.
+                                    if tty_input_hung_up(&mode, event.events) {
+                                        return Ok(());
                                     }
                                     if event.events & libc::EPOLLHUP as u32 != 0 {
                                         if let Some(pty_write_out) = &pty_write_out {
@@ -357,7 +370,7 @@ impl Drop for SerialManager {
 
 #[cfg(test)]
 mod tests {
-    use super::{add_input_to_epoll, Error};
+    use super::{add_input_to_epoll, tty_input_hung_up, Error};
     use crate::vm_config::ConsoleOutputMode;
     use std::fs::File;
     use std::os::fd::{AsRawFd, FromRawFd};
@@ -374,6 +387,26 @@ mod tests {
             &ConsoleOutputMode::Tty,
         )
         .unwrap());
+    }
+
+    #[test]
+    fn tty_hangup_or_error_stops_input_worker() {
+        assert!(tty_input_hung_up(
+            &ConsoleOutputMode::Tty,
+            libc::EPOLLHUP as u32
+        ));
+        assert!(tty_input_hung_up(
+            &ConsoleOutputMode::Tty,
+            libc::EPOLLERR as u32
+        ));
+        assert!(!tty_input_hung_up(
+            &ConsoleOutputMode::Tty,
+            libc::EPOLLIN as u32
+        ));
+        assert!(!tty_input_hung_up(
+            &ConsoleOutputMode::Pty,
+            libc::EPOLLHUP as u32
+        ));
     }
 
     #[test]
