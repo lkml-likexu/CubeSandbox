@@ -683,20 +683,7 @@ def test_fs_only_cold_boot_restart_keeps_files(
             path=state_path,
         )
 
-        crash_guest(child, timeout=sdk_e2e_config.command_timeout)
-        status = wait_for_restart_status(
-            child,
-            lambda item: bool(item)
-            and item.get("restartState") == "Running"
-            and item.get("restartCount", 0) >= 1,
-            timeout=sdk_e2e_config.restart_policy_wait,
-        )
-        assert status is not None, "sandbox never came back after the guest crash"
-        wait_until_data_plane_ready(
-            child,
-            timeout=sdk_e2e_config.default_timeout,
-            command_timeout=sdk_e2e_config.command_timeout,
-        )
+        status = _restart_sandbox(child, sdk_e2e_config)
         assert (
             read_marker(child, timeout=sdk_e2e_config.command_timeout, path=state_path)
             == marker
@@ -795,7 +782,7 @@ def _assert_layer_changes(sandbox, *, timeout: int) -> None:
         )
 
 
-def _restart_sandbox(sandbox, sdk_e2e_config) -> None:
+def _restart_sandbox(sandbox, sdk_e2e_config) -> dict:
     # A memory-restored sandbox may already have restarted while it was being
     # created. Capture the last successful restart before inducing this crash;
     # accepting a stale Running status lets the test snapshot the previous
@@ -822,6 +809,7 @@ def _restart_sandbox(sandbox, sdk_e2e_config) -> None:
         timeout=sdk_e2e_config.default_timeout,
         command_timeout=sdk_e2e_config.command_timeout,
     )
+    return status
 
 
 @pytest.mark.p1
