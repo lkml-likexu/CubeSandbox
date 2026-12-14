@@ -951,7 +951,10 @@ impl KvmHypervisor {
             return Err(hypervisor::HypervisorError::IncompatibleApiVersion);
         }
 
-        #[cfg_attr(not(target_arch = "x86_64"), allow(unused_mut))]
+        #[cfg_attr(
+            not(any(target_arch = "x86_64", target_arch = "aarch64")),
+            allow(unused_mut)
+        )]
         let mut hypervisor_type = HypervisorType::Kvm;
 
         #[cfg(target_arch = "x86_64")]
@@ -960,6 +963,14 @@ impl KvmHypervisor {
             .map(|msrs| msrs.as_slice().contains(&MSR_PVM_VCPU_STRUCT))
             .unwrap_or(false)
         {
+            hypervisor_type = HypervisorType::KvmPvm;
+        }
+
+        // ARM PVM does not currently expose a userspace KVM capability like
+        // the x86 PVM MSR. Use KVM's PVM sysfs directory as the runtime boundary
+        // so the same aarch64 binary keeps ordinary KVM semantics on non-PVM hosts.
+        #[cfg(target_arch = "aarch64")]
+        if std::path::Path::new("/sys/module/kvm/pvm").exists() {
             hypervisor_type = HypervisorType::KvmPvm;
         }
 

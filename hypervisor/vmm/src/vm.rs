@@ -533,14 +533,24 @@ impl VmOps for VmOpsHandler {
     }
 }
 
-pub fn physical_bits(max_phys_bits: u8, hypervisor_type: HypervisorType) -> u8 {
-    let host_phys_bits = get_host_cpu_phys_bits();
+#[cfg(target_arch = "aarch64")]
+const PVM_MAX_PHYS_BITS: u8 = 38;
+#[cfg(not(target_arch = "aarch64"))]
+const PVM_MAX_PHYS_BITS: u8 = 43;
 
-    let guest_phys_bits = if matches!(hypervisor_type, HypervisorType::KvmPvm) {
-        cmp::min(max_phys_bits, 43)
+fn guest_physical_bits(max_phys_bits: u8, hypervisor_type: HypervisorType) -> u8 {
+    if matches!(hypervisor_type, HypervisorType::KvmPvm) {
+        // ARM PVM guests currently use a VA39 kernel. Keep RAM, MMIO, and
+        // virtio-pmem below the 38-bit boundary covered by its linear map.
+        cmp::min(max_phys_bits, PVM_MAX_PHYS_BITS)
     } else {
         max_phys_bits
-    };
+    }
+}
+
+pub fn physical_bits(max_phys_bits: u8, hypervisor_type: HypervisorType) -> u8 {
+    let host_phys_bits = get_host_cpu_phys_bits();
+    let guest_phys_bits = guest_physical_bits(max_phys_bits, hypervisor_type);
 
     debug!(
         "physical bits {:?} for hypervisor {:?}",
@@ -548,6 +558,27 @@ pub fn physical_bits(max_phys_bits: u8, hypervisor_type: HypervisorType) -> u8 {
     );
 
     cmp::min(host_phys_bits, guest_phys_bits)
+}
+
+#[cfg(test)]
+mod physical_bits_tests {
+    use super::*;
+
+    #[test]
+    fn limits_pvm_without_changing_plain_kvm() {
+        assert_eq!(
+            guest_physical_bits(46, HypervisorType::KvmPvm),
+            PVM_MAX_PHYS_BITS
+        );
+        assert_eq!(guest_physical_bits(36, HypervisorType::KvmPvm), 36);
+        assert_eq!(guest_physical_bits(46, HypervisorType::Kvm), 46);
+    }
+
+    #[cfg(target_arch = "aarch64")]
+    #[test]
+    fn arm_pvm_limit_fits_va39_linear_map() {
+        assert_eq!(PVM_MAX_PHYS_BITS, 38);
+    }
 }
 
 pub struct Vm {
