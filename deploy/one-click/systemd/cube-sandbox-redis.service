@@ -1,6 +1,8 @@
 [Unit]
 Description=Cube Sandbox Redis container
-After=docker.service network-online.target
+# MySQL and Redis share the "support" Compose project. Serialize startup to
+# avoid racing while both services create the support_default network.
+After=docker.service network-online.target cube-sandbox-mysql.service
 Requires=docker.service
 Wants=network-online.target
 ConditionPathExists=/usr/local/services/cubetoolbox/.one-click.env
