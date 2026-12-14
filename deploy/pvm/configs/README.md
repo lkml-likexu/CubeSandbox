@@ -6,13 +6,17 @@ build scripts:
 - `pvm_host` is used by the DEB path in
   `deploy/pvm/build-pvm-host-kernel-pkg.sh`. The RPM path uses the PVM kernel
   tree's `dist/configs/generic-release`, which enables `CONFIG_KVM_PVM=m`.
-- `pvm_guest` is used by `deploy/pvm/build-pvm-guest-vmlinux.sh` to build the
-  guest `vmlinux` consumed by CubeSandbox.
+- `pvm_guest` is the x86_64 guest config used by
+  `deploy/pvm/build-pvm-guest-vmlinux.sh`.
+- `pvm_guest_arm64.fragment` is merged over `ARCH=arm64 virtconfig` to build
+  the ARM PVM L2 `Image`. It intentionally selects VA39, disables guest KVM,
+  and enables the complete virtio-pmem/ZONE_DEVICE/FS_DAX chain required by
+  CubeShim's `ro,dax` mounts.
 
-The configs are kept in-tree so the DEB and guest `vmlinux` builds are
+The configs are kept in-tree so the DEB and guest kernel builds are
 reproducible offline. They are derived from the PVM kernel tree used by these
-scripts (`https://gitee.com/OpenCloudOS/OpenCloudOS-Kernel.git`,
-tag `6.6.117-45.20.cubesandbox`) and the upstream reference configs published by
+scripts (`https://cnb.cool/CubeSandbox/OpenCloudOS-Kernel.git`, tag
+`6.6.117-45.20.cubesandbox`) and the upstream reference configs published by
 the virt-pvm project:
 
 - `https://raw.githubusercontent.com/virt-pvm/misc/refs/heads/main/pvm-host-6.12.33.config`
