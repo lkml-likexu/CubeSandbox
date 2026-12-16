@@ -117,11 +117,15 @@ func (c *ComponentManager) Ensure(ctx context.Context, name, version, relativePa
 	}
 
 	localPath := path.Join(versionedDir, relativePath)
-	if _, err := os.Stat(localPath); err != nil {
+	info, err := os.Stat(localPath)
+	if err != nil {
 		if os.IsNotExist(err) {
 			return "", fmt.Errorf("%w: file %s (component=%s version=%s path=%s)", ErrComponentVersionMissing, localPath, name, version, relativePath)
 		}
 		return "", err
+	}
+	if !info.Mode().IsRegular() || info.Size() == 0 {
+		return "", fmt.Errorf("%w: file %s is not a non-empty regular file (component=%s version=%s path=%s)", ErrComponentVersionMissing, localPath, name, version, relativePath)
 	}
 	return localPath, nil
 }

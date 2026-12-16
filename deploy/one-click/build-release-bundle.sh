@@ -296,8 +296,13 @@ print(((d.get("variants") or {}).get("pvm") or {}).get("version") or "", end="")
 PY
 )"
   fi
-  if [[ -z "${kernel_version}" || "${kernel_version}" == "unknown" ]]; then
-    kernel_version="$(file_content_version "${kernel_vmlinux}")" || kernel_version="unknown"
+  local actual_kernel_version=""
+  actual_kernel_version="$(file_content_version "${kernel_vmlinux}")" || true
+  if [[ -n "${actual_kernel_version}" && "${kernel_version}" != "${actual_kernel_version}" ]]; then
+    log "WARNING: correcting stale kernel.version=${kernel_version:-missing} to ${actual_kernel_version}"
+    kernel_version="${actual_kernel_version}"
+  elif [[ -z "${kernel_version}" || "${kernel_version}" == "unknown" ]]; then
+    kernel_version="${actual_kernel_version:-unknown}"
   fi
   if [[ "${kernel_version}" == "unknown" ]]; then
     log "WARNING: cannot resolve kernel.version (no vmlinux-bm); manifest will record unknown"
@@ -305,17 +310,19 @@ PY
     log "release manifest kernel.version=${kernel_version} (content short hash)"
   fi
 
-  if [[ -z "${kernel_pvm_version}" || "${kernel_pvm_version}" == "unknown" ]]; then
-    if [[ -f "${kernel_pvm_vmlinux}" ]]; then
-      kernel_pvm_version="$(file_content_version "${kernel_pvm_vmlinux}")" \
-        || kernel_pvm_version="unknown"
-      log "release manifest kernel.pvm_version=${kernel_pvm_version} (content short hash)"
-    else
-      kernel_pvm_version="unknown"
+  if [[ -f "${kernel_pvm_vmlinux}" ]]; then
+    local actual_kernel_pvm_version=""
+    actual_kernel_pvm_version="$(file_content_version "${kernel_pvm_vmlinux}")" || true
+    if [[ -n "${actual_kernel_pvm_version}" && "${kernel_pvm_version}" != "${actual_kernel_pvm_version}" ]]; then
+      log "WARNING: correcting stale kernel.pvm_version=${kernel_pvm_version:-missing} to ${actual_kernel_pvm_version}"
+      kernel_pvm_version="${actual_kernel_pvm_version}"
+    elif [[ -z "${kernel_pvm_version}" || "${kernel_pvm_version}" == "unknown" ]]; then
+      kernel_pvm_version="${actual_kernel_pvm_version:-unknown}"
     fi
   else
-    log "release manifest kernel.pvm_version=${kernel_pvm_version} (content short hash)"
+    kernel_pvm_version="unknown"
   fi
+  log "release manifest kernel.pvm_version=${kernel_pvm_version} (content short hash)"
 
   # Agent digest: prefer cube-agent.ext4; fall back to ELF binary for older layouts.
   local agent_artifact="${agent_ext4_path}"

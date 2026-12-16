@@ -1056,6 +1056,11 @@ ensure_file() {
   [[ -f "${path}" ]] || die "required file not found: ${path}"
 }
 
+ensure_nonempty_file() {
+  local path="$1"
+  [[ -f "${path}" && -s "${path}" ]] || die "required file missing or empty: ${path}"
+}
+
 # assert_component_capabilities FILE [COMPONENT]
 #
 # Rejects a declaration Cubelet could not read. An unreadable one degrades silently
@@ -3394,7 +3399,7 @@ ensure_kernel_vmlinux() {
   local vmlinux_path="$1"
   local default_dir="$2"
 
-  if [[ -f "${vmlinux_path}" ]]; then
+  if [[ -s "${vmlinux_path}" ]]; then
     return 0
   fi
 

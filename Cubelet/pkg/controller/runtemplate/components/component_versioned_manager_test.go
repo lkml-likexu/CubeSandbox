@@ -61,6 +61,19 @@ func TestComponentManager_Ensure(t *testing.T) {
 	_, err = manager.Ensure(context.Background(), "cube-shim", "1.0.0", "bin/missing")
 	require.Error(t, err)
 	assert.True(t, errors.Is(err, ErrComponentVersionMissing))
+
+	emptyFile := path.Join(shimDir, "empty")
+	require.NoError(t, os.WriteFile(emptyFile, nil, 0644))
+	_, err = manager.Ensure(context.Background(), "cube-shim", "1.0.0", "bin/empty")
+	require.Error(t, err)
+	assert.True(t, errors.Is(err, ErrComponentVersionMissing))
+	assert.Contains(t, err.Error(), "is not a non-empty regular file")
+
+	directory := path.Join(shimDir, "directory")
+	require.NoError(t, os.Mkdir(directory, 0755))
+	_, err = manager.Ensure(context.Background(), "cube-shim", "1.0.0", "bin/directory")
+	require.Error(t, err)
+	assert.True(t, errors.Is(err, ErrComponentVersionMissing))
 }
 
 func TestComponentManager_Handle(t *testing.T) {
