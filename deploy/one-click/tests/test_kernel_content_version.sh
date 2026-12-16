@@ -70,10 +70,19 @@ test_unknown_tag_falls_back_to_hash() {
   assert_eq "${want}" "${hashed}" "empty tag"
 }
 
+test_ensure_file_rejects_empty() {
+  local f="${TMP_DIR}/vmlinux-empty"
+  : > "${f}"
+  if ( ensure_nonempty_file "${f}" ) >/dev/null 2>&1; then
+    fail "ensure_nonempty_file must reject empty artifacts"
+  fi
+}
+
 test_file_content_version_format
 test_same_bytes_same_version
 test_different_bytes_different_version
 test_explicit_tag_wins
 test_unknown_tag_falls_back_to_hash
+test_ensure_file_rejects_empty
 
 echo "kernel content version tests OK"
