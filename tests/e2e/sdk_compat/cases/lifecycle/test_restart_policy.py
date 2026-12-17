@@ -85,6 +85,10 @@ _STABLE = {
     "jitter": 0.1,
     "stableDurationSecond": 8,
 }
+# Rebuilding an ARM PVM sandbox can take more than the short stability window.
+# This case must observe count=1 before the stabilizer clears it, so give that
+# observation a window comfortably longer than a cold restart.
+_STABLE_CLEAR = {**_STABLE, "stableDurationSecond": 60}
 # Long enough that delete can land while the sandbox is still waiting.
 _HOLD_BACKOFF = {
     "initialIntervalSecond": 20,
@@ -787,7 +791,7 @@ def test_stable_period_resets_count_and_backoff(sdk_sandbox, sdk_e2e_config):
 @pytest.mark.requires_capability(COMMANDS)
 @pytest.mark.sandbox_create_options(
     restartPolicy="OnFailure",
-    restartBackoff=_STABLE,
+    restartBackoff=_STABLE_CLEAR,
     livenessProbe=_FAST_PROBE,
     timeout=1800,
 )
@@ -833,7 +837,7 @@ def test_stable_period_clears_count_without_another_exit(sdk_sandbox, sdk_e2e_co
         lambda item: bool(item)
         and item.get("restartState") == "Running"
         and _count(item) == 0,
-        timeout=_STABLE["stableDurationSecond"] + _STABLE_CLEAR_SLACK_SECONDS,
+        timeout=_STABLE_CLEAR["stableDurationSecond"] + _STABLE_CLEAR_SLACK_SECONDS,
         interval=1,
     )
     assert _count(cleared) == 0, (
