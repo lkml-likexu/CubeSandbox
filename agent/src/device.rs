@@ -352,6 +352,10 @@ impl CubeVirtioFsPciMatcher {
     }
 }
 
+fn rescan_pci_bus(sysfs_root: &Path) -> std::io::Result<()> {
+    fs::write(sysfs_root.join("bus/pci/rescan"), b"1")
+}
+
 impl UeventMatcher for CubeVirtioFsPciMatcher {
     fn is_match(&self, uev: &Uevent) -> bool {
         uev.action == U_EVENT_ACTION_BIND
@@ -365,16 +369,30 @@ impl UeventMatcher for CubeVirtioFsPciMatcher {
 
 #[instrument]
 pub async fn wait_for_virtiofs_pci(sandbox: &Arc<Mutex<Sandbox>>, pcipath: &str) -> Result<()> {
+    let sysfs_root = Path::new(SYSFS_DIR);
     let matcher = CubeVirtioFsPciMatcher::new(pcipath)?;
-    if matcher.is_ready_in_sysfs(Path::new(SYSFS_DIR)) {
+    if matcher.is_ready_in_sysfs(sysfs_root) {
         return Ok(());
     }
 
-    // Keep waiting for the normal bind notification. If it races with watcher
-    // setup, verify sysfs once more before returning a timeout to the caller.
+    // ARM PVM does not always deliver a PCI hotplug notification after snapshot
+    // restore. Ask the guest PCI core to enumerate devices before waiting for
+    // the normal bind event. Failure is non-fatal on platforms that deny rescan.
+    if let Err(err) = rescan_pci_bus(sysfs_root) {
+        warn!(sl!(), "failed to rescan PCI bus for virtiofs"; "error" => format!("{}", err));
+    }
+    if matcher.is_ready_in_sysfs(sysfs_root) {
+        return Ok(());
+    }
+
+    // If rescan and watcher setup race, rescan and verify the durable sysfs
+    // state once more before returning the uevent timeout.
     if let Err(err) = wait_for_uevent(sandbox, matcher).await {
+        if let Err(rescan_err) = rescan_pci_bus(sysfs_root) {
+            warn!(sl!(), "failed to rescan PCI bus after virtiofs timeout"; "error" => format!("{}", rescan_err));
+        }
         let matcher = CubeVirtioFsPciMatcher::new(pcipath)?;
-        if matcher.is_ready_in_sysfs(Path::new(SYSFS_DIR)) {
+        if matcher.is_ready_in_sysfs(sysfs_root) {
             return Ok(());
         }
         return Err(err);
@@ -986,6 +1004,16 @@ mod tests {
 
         let wrong = CubeVirtioFsPciMatcher::new("0000:00:0d.0").unwrap();
         assert!(!wrong.is_ready_in_sysfs(sysfs.path()));
+    }
+
+    #[test]
+    fn test_rescan_pci_bus() {
+        let sysfs = tempdir().unwrap();
+        fs::create_dir_all(sysfs.path().join("bus/pci")).unwrap();
+        fs::write(sysfs.path().join("bus/pci/rescan"), b"").unwrap();
+
+        rescan_pci_bus(sysfs.path()).unwrap();
+        assert_eq!(fs::read(sysfs.path().join("bus/pci/rescan")).unwrap(), b"1");
     }
 
     #[test]
