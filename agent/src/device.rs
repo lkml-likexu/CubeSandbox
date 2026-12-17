@@ -328,6 +328,28 @@ impl CubeVirtioFsPciMatcher {
             pci_path_component: format!("/{pci_addr}/"),
         })
     }
+
+    // A virtio device is ready once its PCI function has a virtio child whose
+    // driver symlink points at virtio-fs. Checking sysfs closes two races that
+    // uevents alone cannot: the bind may arrive before the RPC waiter is
+    // registered, or before cube-agent starts listening during guest boot.
+    fn is_ready_in_sysfs(&self, sysfs_root: &Path) -> bool {
+        let pci_addr = self.pci_path_component.trim_matches('/');
+        let Ok(entries) = fs::read_dir(sysfs_root.join("bus/pci/devices").join(pci_addr)) else {
+            return false;
+        };
+
+        entries.filter_map(Result::ok).any(|entry| {
+            let name = entry.file_name();
+            if !name.as_bytes().starts_with(b"virtio") {
+                return false;
+            }
+            fs::read_link(entry.path().join("driver"))
+                .ok()
+                .and_then(|driver| driver.file_name().map(|name| name == "virtio-fs"))
+                .unwrap_or(false)
+        })
+    }
 }
 
 impl UeventMatcher for CubeVirtioFsPciMatcher {
@@ -344,7 +366,19 @@ impl UeventMatcher for CubeVirtioFsPciMatcher {
 #[instrument]
 pub async fn wait_for_virtiofs_pci(sandbox: &Arc<Mutex<Sandbox>>, pcipath: &str) -> Result<()> {
     let matcher = CubeVirtioFsPciMatcher::new(pcipath)?;
-    wait_for_uevent(sandbox, matcher).await?;
+    if matcher.is_ready_in_sysfs(Path::new(SYSFS_DIR)) {
+        return Ok(());
+    }
+
+    // Keep waiting for the normal bind notification. If it races with watcher
+    // setup, verify sysfs once more before returning a timeout to the caller.
+    if let Err(err) = wait_for_uevent(sandbox, matcher).await {
+        let matcher = CubeVirtioFsPciMatcher::new(pcipath)?;
+        if matcher.is_ready_in_sysfs(Path::new(SYSFS_DIR)) {
+            return Ok(());
+        }
+        return Err(err);
+    }
     Ok(())
 }
 
@@ -930,6 +964,28 @@ mod tests {
         assert!(CubeVirtioFsPciMatcher::new("00:0c.0").is_err());
         assert!(CubeVirtioFsPciMatcher::new("virtio11").is_err());
         assert!(CubeVirtioFsPciMatcher::new("0000:00:0c.0/virtio11").is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_virtiofs_pci_matcher_finds_bound_device_in_sysfs() {
+        use std::os::unix::fs::symlink;
+
+        let sysfs = tempdir().unwrap();
+        let pci_device = sysfs.path().join("bus/pci/devices/0000:00:0c.0/virtio11");
+        fs::create_dir_all(&pci_device).unwrap();
+        fs::create_dir_all(sysfs.path().join("bus/virtio/drivers/virtio-fs")).unwrap();
+        symlink(
+            sysfs.path().join("bus/virtio/drivers/virtio-fs"),
+            pci_device.join("driver"),
+        )
+        .unwrap();
+
+        let matcher = CubeVirtioFsPciMatcher::new("0000:00:0c.0").unwrap();
+        assert!(matcher.is_ready_in_sysfs(sysfs.path()));
+
+        let wrong = CubeVirtioFsPciMatcher::new("0000:00:0d.0").unwrap();
+        assert!(!wrong.is_ready_in_sysfs(sysfs.path()));
     }
 
     #[test]
