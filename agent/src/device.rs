@@ -318,14 +318,15 @@ pub async fn wait_for_pmem_device(sandbox: &Arc<Mutex<Sandbox>>, devpath: &str) 
 // The `bind` uevent is the one that arrives after the driver is ready.
 #[derive(Debug)]
 struct CubeVirtioFsPciMatcher {
-    prefix: String,
+    pci_path_component: String,
 }
 
 impl CubeVirtioFsPciMatcher {
-    fn new(pcipath: &str) -> Self {
-        Self {
-            prefix: format!("{}/{}", create_pci_root_bus_path(), pcipath),
-        }
+    fn new(pcipath: &str) -> Result<Self> {
+        let pci_addr = pci::Address::from_str(pcipath)?;
+        Ok(Self {
+            pci_path_component: format!("/{pci_addr}/"),
+        })
     }
 }
 
@@ -333,13 +334,16 @@ impl UeventMatcher for CubeVirtioFsPciMatcher {
     fn is_match(&self, uev: &Uevent) -> bool {
         uev.action == U_EVENT_ACTION_BIND
             && uev.subsystem == "virtio"
-            && uev.devpath.starts_with(&self.prefix)
+            // The PCI root differs between ACPI and device-tree guests and can
+            // change with the VMM's ECAM layout. Match the exact BDF component
+            // supplied by the VMM instead of reconstructing that root path.
+            && uev.devpath.contains(&self.pci_path_component)
     }
 }
 
 #[instrument]
 pub async fn wait_for_virtiofs_pci(sandbox: &Arc<Mutex<Sandbox>>, pcipath: &str) -> Result<()> {
-    let matcher = CubeVirtioFsPciMatcher::new(pcipath);
+    let matcher = CubeVirtioFsPciMatcher::new(pcipath)?;
     wait_for_uevent(sandbox, matcher).await?;
     Ok(())
 }
@@ -897,22 +901,35 @@ mod tests {
 
     #[test]
     fn test_virtiofs_pci_matcher_waits_for_driver_bind() {
-        let matcher = CubeVirtioFsPciMatcher::new("0000:00:0c.0");
-        let devpath = format!("{}/0000:00:0c.0/virtio11", create_pci_root_bus_path());
+        let matcher = CubeVirtioFsPciMatcher::new("0000:00:0c.0").unwrap();
+        let arm_devpath = "/devices/platform/30000000.pcie/pci0000:00/0000:00:0c.0/virtio11";
 
         let mut add_ev = Uevent::default();
         add_ev.action = U_EVENT_ACTION_ADD.into();
         add_ev.subsystem = "virtio".into();
-        add_ev.devpath = devpath.clone();
+        add_ev.devpath = arm_devpath.into();
         assert!(!matcher.is_match(&add_ev));
 
         let mut bind_ev = add_ev.clone();
         bind_ev.action = U_EVENT_ACTION_BIND.into();
         assert!(matcher.is_match(&bind_ev));
 
-        let mut wrong_bdf = bind_ev;
-        wrong_bdf.devpath = format!("{}/0000:00:0d.0/virtio12", create_pci_root_bus_path());
+        bind_ev.devpath = "/devices/pci0000:00/0000:00:0c.0/virtio11".into();
+        assert!(matcher.is_match(&bind_ev));
+
+        let mut wrong_bdf = bind_ev.clone();
+        wrong_bdf.devpath =
+            "/devices/platform/30000000.pcie/pci0000:00/0000:00:0d.0/virtio12".into();
         assert!(!matcher.is_match(&wrong_bdf));
+
+        let mut bdf_in_root_name = bind_ev;
+        bdf_in_root_name.devpath =
+            "/devices/platform/0000:00:0c.0.bridge/pci0000:00/0000:00:0d.0/virtio12".into();
+        assert!(!matcher.is_match(&bdf_in_root_name));
+
+        assert!(CubeVirtioFsPciMatcher::new("00:0c.0").is_err());
+        assert!(CubeVirtioFsPciMatcher::new("virtio11").is_err());
+        assert!(CubeVirtioFsPciMatcher::new("0000:00:0c.0/virtio11").is_err());
     }
 
     #[test]
