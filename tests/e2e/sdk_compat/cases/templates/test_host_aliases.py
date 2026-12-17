@@ -25,6 +25,7 @@ from cubesandbox._exceptions import ApiError, TemplateNotFoundError
 
 from cases.templates.test_alias import DEFAULT_IMAGE
 from framework.build_throttle import template_build_slot
+from framework.lifecycle import wait_until_data_plane_ready
 from framework.parallel import scale_timeout_for_xdist
 
 pytestmark = [
@@ -151,6 +152,11 @@ def test_template_hosts_land_in_sandbox_etc_hosts(sdk_backend, sdk_e2e_config):
         )
 
         sandbox = Sandbox.create(template=template_id, timeout=120, config=cfg)
+        wait_until_data_plane_ready(
+            sandbox,
+            timeout=sdk_e2e_config.default_timeout,
+            command_timeout=sdk_e2e_config.command_timeout,
+        )
         hosts = _read_etc_hosts(sandbox)
         assert "10.0.0.8 registry.internal" in hosts, hosts
         assert "10.0.0.8 git.internal" in hosts, hosts
@@ -251,6 +257,11 @@ def test_template_hosts_survive_a_shared_rootfs_artifact(
         ):
             sandbox = Sandbox.create(template=template_id, timeout=120, config=cfg)
             sandboxes.append(sandbox)
+            wait_until_data_plane_ready(
+                sandbox,
+                timeout=sdk_e2e_config.default_timeout,
+                command_timeout=sdk_e2e_config.command_timeout,
+            )
             hosts = _read_etc_hosts(sandbox)
             assert expect in hosts, hosts
             assert unexpected not in hosts, hosts
