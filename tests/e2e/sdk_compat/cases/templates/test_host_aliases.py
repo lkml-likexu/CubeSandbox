@@ -264,10 +264,10 @@ def test_template_hosts_survive_a_shared_rootfs_artifact(
         ):
             sandbox = Sandbox.create(template=template_id, timeout=120, config=cfg)
             sandboxes.append(sandbox)
-            wait_until_data_plane_ready(
-                sandbox,
+            wait_until(
+                lambda: _data_plane_ready(sandbox, sdk_e2e_config.command_timeout),
                 timeout=sdk_e2e_config.default_timeout,
-                command_timeout=sdk_e2e_config.command_timeout,
+                description="host-alias sandbox data plane",
             )
             hosts = _read_etc_hosts(sandbox)
             assert expect in hosts, hosts
