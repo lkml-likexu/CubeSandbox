@@ -366,6 +366,8 @@ impl SandboxService {
             client_id: d.host_id,
             started_at,
             end_at,
+            paused_retention_seconds: None,
+            expires_at: None,
             envd_version,
             envd_access_token: None,
             error_reason: d.error_reason,
@@ -1756,6 +1758,8 @@ pub(crate) fn from_cubemaster_info(s: SandboxInfo) -> crate::models::ListedSandb
         client_id: s.host_id,
         started_at,
         end_at: s.end_at,
+        paused_retention_seconds: None,
+        expires_at: None,
         cpu_count: if s.cpu_milli > 0 {
             s.cpu_milli / 1000
         } else {
