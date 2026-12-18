@@ -910,6 +910,12 @@ pub struct ListedSandbox {
     )]
     #[schema(required = true, nullable = false)]
     pub end_at: Option<DateTime<Utc>>,
+    /// E2B compatibility field. Always serialized; null means retention is not configured.
+    #[serde(rename = "pausedRetentionSeconds")]
+    pub paused_retention_seconds: Option<i64>,
+    /// E2B compatibility field. Always serialized; null means no separate expiry is known.
+    #[serde(rename = "expiresAt")]
+    pub expires_at: Option<DateTime<Utc>>,
     /// "deadline" | "never" | "unknown"; absent when the backend did not report it.
     #[serde(rename = "endAtStatus", skip_serializing_if = "Option::is_none")]
     pub end_at_status: Option<String>,
@@ -978,6 +984,12 @@ pub struct SandboxDetail {
     )]
     #[schema(required = true, nullable = false)]
     pub end_at: Option<DateTime<Utc>>,
+    /// E2B compatibility field. Always serialized; null means retention is not configured.
+    #[serde(rename = "pausedRetentionSeconds")]
+    pub paused_retention_seconds: Option<i64>,
+    /// E2B compatibility field. Always serialized; null means no separate expiry is known.
+    #[serde(rename = "expiresAt")]
+    pub expires_at: Option<DateTime<Utc>>,
     /// "deadline" | "never" | "unknown"; absent when the backend did not report it.
     #[serde(rename = "endAtStatus", skip_serializing_if = "Option::is_none")]
     pub end_at_status: Option<String>,
@@ -1501,6 +1513,8 @@ mod tests {
             client_id: "host-1".into(),
             started_at: ts(1_700_000_000),
             end_at,
+            paused_retention_seconds: None,
+            expires_at: None,
             cpu_count: 2,
             cpu_milli: None,
             memory_mb: 1024,
@@ -1528,6 +1542,8 @@ mod tests {
             client_id: "host-1".into(),
             started_at: ts(1_700_000_000),
             end_at,
+            paused_retention_seconds: None,
+            expires_at: None,
             error_reason: None,
             envd_version: "v1".into(),
             envd_access_token: None,
@@ -1558,6 +1574,8 @@ mod tests {
             serde_json::to_value(detail(None)).unwrap(),
         ] {
             assert_eq!(value["endAt"], SENTINEL);
+            assert!(value.get("pausedRetentionSeconds").unwrap().is_null());
+            assert!(value.get("expiresAt").unwrap().is_null());
         }
     }
 
