@@ -374,7 +374,7 @@ cp env.example .env
   `(RETRIES + 1) × CREATE_TIMEOUT + BUDGET`。在快速拒绝路径（立即返回 HTTP 500）
   下，该预算可有效约束单次创建的重试时长；
 - `SDK_E2E_COMMAND_TIMEOUT`：命令超时，默认 `30` 秒；
-- `SDK_E2E_RUN_CODE_TIMEOUT`：代码执行超时，默认 `60` 秒；
+- `SDK_E2E_RUN_CODE_TIMEOUT`：代码执行超时，默认 `120` 秒（ARM PVM 冷启动可能超过 60 秒）；
 - `SDK_E2E_NETWORK_PROBE_TIMEOUT`：network policy 用例中的 TCP socket
   探测超时，默认 `5` 秒；
 - `SDK_E2E_TCP_TARGET_IP`：公网 TCP 探测地址，默认 `8.8.8.8`；

@@ -431,7 +431,7 @@ Optional:
   `(RETRIES + 1) × CREATE_TIMEOUT + BUDGET` per test. On the fast-rejection path
   (immediate HTTP 500) the budget effectively bounds per-create retry time.
 - `SDK_E2E_COMMAND_TIMEOUT`: command timeout in seconds. Defaults to `30`.
-- `SDK_E2E_RUN_CODE_TIMEOUT`: code execution timeout in seconds. Defaults to `60`.
+- `SDK_E2E_RUN_CODE_TIMEOUT`: code execution timeout in seconds. Defaults to `120` (ARM PVM cold starts can exceed 60 seconds).
 - `SDK_E2E_NETWORK_PROBE_TIMEOUT`: TCP probe socket timeout in seconds for
   network policy cases. Defaults to `5`.
 - `SDK_E2E_TCP_TARGET_IP`: primary public TCP probe address. Defaults to
