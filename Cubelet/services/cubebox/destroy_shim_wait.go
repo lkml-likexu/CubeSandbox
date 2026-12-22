@@ -434,10 +434,14 @@ func (l *local) collectRuntimeEvidence(ctx context.Context, sb *cubeboxstore.Cub
 				continue
 			}
 			seen[c.pid] = struct{}{}
-			// Preserve the incarnation we already read; a recycled PID must
-			// not be adopted as the original process on the next attempt.
-			c.identity = identity
-			ev.markUnresolvedPID(c, "pid %d recorded in %s has no verifiable identity", c.pid, c.source)
+			// The record already identifies one process incarnation. A single
+			// failed /proc read does not invalidate that evidence: hand it to
+			// WaitIdentityGone, which retries Unknown until the caller deadline
+			// and still fails closed if liveness cannot be established.
+			ev.identities = append(ev.identities, *identity)
+			if reapable {
+				appendReapable(&ev, *identity)
+			}
 		default:
 			if start, ok := aliveStart[c.pid]; ok {
 				if start == identity.StartTime && reapable {

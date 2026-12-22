@@ -952,7 +952,7 @@ def test_pause_and_resume_after_cold_restart(sdk_sandbox, sdk_e2e_config):
     address = guest_ipv4(sdk_sandbox, timeout=sdk_e2e_config.command_timeout)
     write_durable_marker(sdk_sandbox, _MARKER, timeout=sdk_e2e_config.command_timeout)
     exit_main_error(sdk_sandbox, timeout=sdk_e2e_config.command_timeout)
-    _assert_restarted(
+    before_pause = _assert_restarted(
         sdk_sandbox,
         sdk_e2e_config,
         sandbox_id,
@@ -960,6 +960,7 @@ def test_pause_and_resume_after_cold_restart(sdk_sandbox, sdk_e2e_config):
         reason="Error",
         code=1,
     )
+    expected_count = _count(before_pause)
     sdk_sandbox.pause(timeout=sdk_e2e_config.default_timeout)
     wait_until_paused(sdk_sandbox, timeout=sdk_e2e_config.default_timeout)
     resumed = sdk_sandbox.resume_or_connect(timeout=sdk_e2e_config.default_timeout)
@@ -972,8 +973,9 @@ def test_pause_and_resume_after_cold_restart(sdk_sandbox, sdk_e2e_config):
         )
         assert resumed.sandbox_id == sandbox_id
         status = restart_status(resumed.info().raw)
-        assert _count(status) == 1, (
-            f"sandbox={sandbox_id} lost the restart count after resume status={status!r}"
+        assert _count(status) == expected_count, (
+            f"sandbox={sandbox_id} changed the restart count across pause/resume "
+            f"before={before_pause!r} after={status!r}"
         )
         assert guest_ipv4(resumed, timeout=sdk_e2e_config.command_timeout) == address
         assert read_marker(resumed, timeout=sdk_e2e_config.command_timeout) == _MARKER
