@@ -611,6 +611,9 @@ def _e2b_api_params(config: SdkE2EConfig) -> dict[str, Any]:
         "api_url": config.cube_api_url,
         "api_key": api_key,
         "validate_api_key": config.e2b_validate_api_key,
+        # E2B builds envd URLs from its own domain, independently of the
+        # CubeSandbox adapter proxy settings.
+        "domain": config.cube_sandbox_domain,
     }
     return {
         key: value
