@@ -770,14 +770,14 @@ func TestParseContainerOverridesProbeTimeout(t *testing.T) {
 		{
 			name:         "default timeout",
 			args:         []string{"--probe", "9000"},
-			wantTimeout:  30000,
-			wantFailures: 300,
+			wantTimeout:  120000,
+			wantFailures: 1200,
 		},
 		{
 			name:         "raised timeout for a slow guest",
-			args:         []string{"--probe", "9000", "--probe-timeout", "2m"},
-			wantTimeout:  120000,
-			wantFailures: 1200,
+			args:         []string{"--probe", "9000", "--probe-timeout", "3m"},
+			wantTimeout:  180000,
+			wantFailures: 1800,
 		},
 		{
 			name:         "fractional duration",

@@ -34,8 +34,13 @@ const CREATE_ROUTE_TIMEOUT: Duration =
     CUBEMASTER_CREATE_TIMEOUT.saturating_add(CREATE_ROUTE_TIMEOUT_BUFFER);
 
 /// Pause / Resume / Connect share Master↔Cubelet Pause budget
-/// (`pauseCubeletRPCTimeout` = 120s).
-const PAUSE_RESUME_ROUTE_TIMEOUT: Duration = Duration::from_secs(120);
+/// (`pauseCubeletRPCTimeout` = 120s) and the default 120s template readiness
+/// probe; keep a 30s envelope above both so CubeMaster owns the timeout.
+const PAUSE_RESUME_ROUTE_TIMEOUT_BUFFER: Duration = Duration::from_secs(30);
+const PAUSE_RESUME_ROUTE_TIMEOUT: Duration = Duration::from_millis(
+    crate::services::templates::DEFAULT_TEMPLATE_PROBE_TIMEOUT_MS,
+)
+.saturating_add(PAUSE_RESUME_ROUTE_TIMEOUT_BUFFER);
 
 /// Timeout budget for routes that front a *synchronous* CubeMaster operation
 /// which can legitimately take well beyond the default 30 s — currently
@@ -372,6 +377,14 @@ mod tests {
             super::CUBEMASTER_CREATE_TIMEOUT + super::CREATE_ROUTE_TIMEOUT_BUFFER
         );
         assert!(super::CREATE_ROUTE_TIMEOUT > super::DEFAULT_ROUTE_TIMEOUT);
+    }
+
+    #[test]
+    fn pause_resume_route_timeout_covers_template_probe_budget() {
+        let probe_budget = std::time::Duration::from_millis(
+            crate::services::templates::DEFAULT_TEMPLATE_PROBE_TIMEOUT_MS,
+        );
+        assert!(super::PAUSE_RESUME_ROUTE_TIMEOUT > probe_budget);
     }
 
     #[tokio::test]

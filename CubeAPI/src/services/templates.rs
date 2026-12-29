@@ -561,6 +561,9 @@ fn validate_dns_servers(servers: Option<&[String]>) -> AppResult<Option<Vec<Stri
     }
 }
 
+pub(crate) const DEFAULT_TEMPLATE_PROBE_TIMEOUT_MS: u64 = 120_000;
+const TEMPLATE_PROBE_PERIOD_MS: u64 = 100;
+
 fn build_template_probe(body: &CreateTemplateRequest) -> Option<Probe> {
     body.probe_port
         .or_else(|| body.exposed_ports.as_ref().and_then(|p| p.first().copied()))
@@ -577,10 +580,12 @@ fn build_template_probe(body: &CreateTemplateRequest) -> Option<Probe> {
                 }),
                 exec: None,
             },
-            timeout_ms: Some(30000),
-            period_ms: Some(100),
+            timeout_ms: Some(DEFAULT_TEMPLATE_PROBE_TIMEOUT_MS),
+            period_ms: Some(TEMPLATE_PROBE_PERIOD_MS),
             success_threshold: Some(1),
-            failure_threshold: Some(300),
+            failure_threshold: Some(
+                DEFAULT_TEMPLATE_PROBE_TIMEOUT_MS.div_ceil(TEMPLATE_PROBE_PERIOD_MS) as u32,
+            ),
         })
 }
 
@@ -928,6 +933,38 @@ mod tests {
             backend: Some("jfs".to_string()),
             user: None,
         }
+    }
+
+    #[test]
+    fn template_probe_allows_slow_guest_startup() {
+        let probe = build_template_probe(&sample_request()).expect("probe");
+        assert_eq!(probe.timeout_ms, Some(120_000));
+        assert_eq!(probe.period_ms, Some(100));
+        assert_eq!(probe.failure_threshold, Some(1_200));
+        assert_eq!(
+            probe.probe_handler.http_get.as_ref().map(|get| get.port),
+            Some(8080)
+        );
+    }
+
+    #[test]
+    fn template_probe_fallbacks_and_absence() {
+        let mut fallback_req = sample_request();
+        fallback_req.probe_port = None;
+        fallback_req.probe_path = None;
+        fallback_req.exposed_ports = Some(vec![49983, 8080]);
+        let probe = build_template_probe(&fallback_req).expect("probe from exposed_ports[0]");
+        let http_get = probe.probe_handler.http_get.as_ref().expect("http_get");
+        assert_eq!(http_get.port, 49983);
+        assert_eq!(http_get.path, "/health");
+
+        let mut no_port_req = sample_request();
+        no_port_req.probe_port = None;
+        no_port_req.exposed_ports = None;
+        assert!(build_template_probe(&no_port_req).is_none());
+
+        no_port_req.exposed_ports = Some(vec![]);
+        assert!(build_template_probe(&no_port_req).is_none());
     }
 
     #[test]

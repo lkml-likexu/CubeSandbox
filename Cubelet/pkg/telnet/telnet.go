@@ -190,7 +190,7 @@ exitDetect:
 }
 
 // deadlineError keeps the probe target and last attempt's error when the probe
-// runs out of time. With the template defaults (300 attempts, 100ms apart, 30s
+// runs out of time. With the template defaults (1200 attempts, 100ms apart, 2m
 // budget) the deadline usually expires just before the failure threshold, so
 // returning the bare context error hid which port was probed and whether it
 // refused, timed out or answered badly.

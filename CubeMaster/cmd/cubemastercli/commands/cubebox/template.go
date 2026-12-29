@@ -1017,7 +1017,7 @@ var TemplateCreateFromImageCommand = cli.Command{
 		cli.StringSliceFlag{Name: "host", Usage: "extra /etc/hosts entry as hostname:ip; repeat to add names. Several names can share one address with commas. Quote IPv6 addresses so the shell keeps the brackets, e.g. --host registry.internal:10.0.0.8 --host 'git.internal:[2001:db8::1]'"},
 		cli.IntFlag{Name: "probe", Usage: "enable HTTP GET probe on the specified port (e.g. --probe 9000); sets period_ms=100 and probe_timeout_ms=300, with timeout_ms taken from --probe-timeout"},
 		cli.StringFlag{Name: "probe-path", Value: "/health", Usage: "HTTP path for the readiness probe (default: /health); only effective when --probe is set"},
-		cli.DurationFlag{Name: "probe-timeout", Value: 30 * time.Second, Usage: "overall probe timeout as a duration (default: 30s, e.g. 90s or 2m); only effective when --probe is set; raise it for guests that need a long boot before the probe endpoint listens, e.g. Android starts adbd after 1-2 minutes"},
+		cli.DurationFlag{Name: "probe-timeout", Value: 2 * time.Minute, Usage: "overall probe timeout as a duration (default: 2m, e.g. 90s or 3m); only effective when --probe is set; raise it for guests that need a long boot before the probe endpoint listens"},
 		cli.IntFlag{Name: "cpu", Value: 2000, Usage: "CPU millicores for the template container (default: 2000, i.e. 2 cores)"},
 		cli.IntFlag{Name: "memory", Value: 2000, Usage: "Memory for the template container in MB (default: 2000 MB)"},
 		cli.IntFlag{Name: "max-cpu", Usage: "Maximum hotplug vCPU ceiling in millicores (whole vCPUs >= --cpu, e.g. 8000 for 8 cores)"},
