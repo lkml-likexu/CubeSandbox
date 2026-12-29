@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import math
 import os
 import warnings
 from dataclasses import dataclass, field
@@ -39,10 +40,10 @@ class Config:
     )
     timeout: int = 300
     #: Per-call HTTP timeout (s) for control-plane requests. Fast routes pass
-    #: this straight; the 7 long routes (pause/resume/connect, snapshot
-    #: create/rollback, template+snapshot delete) floor it via
-    #: ``max(request_timeout, BUDGET)`` so lowering it fail-fasts only the 16
-    #: fast routes (long routes stay at their CubeAPI budgets 160 s/280 s).
+    #: this straight; long routes (sandbox create, pause/resume/connect,
+    #: volume attach, snapshot create/rollback, template+snapshot delete) floor
+    #: it at their route budgets (160 s/280 s/670 s) so lowering it fail-fasts
+    #: only fast routes.
     request_timeout: float = 30.0
 
     def __post_init__(self) -> None:
@@ -87,15 +88,29 @@ class Config:
 
 
 # Long-route HTTP budgets mirroring CubeAPI's per-router timeouts
-# (CubeAPI/src/routes.rs): PAUSE_RESUME_ROUTE_TIMEOUT (120 s) for
-# pause/resume/connect, SNAPSHOT_LONG_ROUTE_TIMEOUT (240 s) for snapshot
-# create/rollback and template/snapshot deletes. Each is the route budget
-# plus headroom, and floors the per-call timeout via
-# max(cfg.request_timeout, BUDGET) so the default 30 s never preempts a
-# legitimately-slow op while a raised request_timeout wins. Mirrors
-# Sandbox.fork's FORK_REQUEST_TIMEOUT_S (1560 s + headroom).
-PAUSE_RESUME_REQUEST_TIMEOUT_S = 160.0
-SNAPSHOT_REQUEST_TIMEOUT_S = 280.0
+# (CubeAPI/src/routes.rs): CREATE_ROUTE_TIMEOUT (630 s = 600 s CubeMaster
+# budget + 30 s CubeAPI buffer) for sandbox create,
+# PAUSE_RESUME_ROUTE_TIMEOUT (150 s = 120 s pause/probe budget + 30 s buffer)
+# for pause/resume/connect/volume attach, and SNAPSHOT_LONG_ROUTE_TIMEOUT
+# (240 s) for snapshot create/rollback and template/snapshot deletes. Each
+# constant is the CubeAPI route budget plus headroom and floors the per-call
+# timeout so the default 30 s never preempts a legitimately-slow op while a
+# larger finite request_timeout wins. Mirrors Sandbox.fork's
+# FORK_REQUEST_TIMEOUT_S (1560 s + headroom).
+CREATE_REQUEST_TIMEOUT_S: float = 670.0
+PAUSE_RESUME_REQUEST_TIMEOUT_S: float = 160.0
+SNAPSHOT_REQUEST_TIMEOUT_S: float = 280.0
+
+
+def _long_route_timeout(request_timeout: float | None, floor: float) -> float:
+    """Return a finite HTTP timeout floored at ``floor`` for a long route.
+
+    Falls back to ``floor`` when ``request_timeout`` is ``None``, non-finite,
+    or below the route floor, while honoring larger finite caller timeouts.
+    """
+    if request_timeout is None or not math.isfinite(request_timeout):
+        return floor
+    return max(floor, request_timeout)
 
 
 def _auth_headers(cfg: "Config") -> dict[str, str]:

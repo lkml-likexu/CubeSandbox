@@ -15,10 +15,12 @@ import requests
 
 from ._commands import ENVD_PORT, CommandResult, Commands
 from ._config import (
+    CREATE_REQUEST_TIMEOUT_S,
     PAUSE_RESUME_REQUEST_TIMEOUT_S,
     SNAPSHOT_REQUEST_TIMEOUT_S,
     Config,
     _auth_headers,
+    _long_route_timeout,
 )
 from ._exceptions import ApiError, AuthenticationError, CubeSandboxError, SandboxNotFoundError, TemplateNotFoundError, VolumeNotFoundError
 from ._filesystem import Filesystem
@@ -463,23 +465,24 @@ class Sandbox:
         normalized_rootfs_size = _normalize_rootfs_size(rootfs_size)
         if normalized_rootfs_size is not None:
             payload["rootfsSize"] = normalized_rootfs_size
-        s = requests.Session()
-        for tpl in templates:
-            resp = s.post(
-                f"{cfg.api_url}/sandboxes",
-                json={**payload, "templateID": tpl, **kwargs},
-                headers={"Content-Type": "application/json", **_auth_headers(cfg)},
-                timeout=cfg.request_timeout,
-            )
-            if not (fallback and _is_template_not_found(resp)):
-                break
-        else:
-            raise TemplateNotFoundError(
-                f"no template for mcp: tried {', '.join(repr(t) for t in templates)}. "
-                "Build a template that provides mcp-gateway (see docs/guide/mcp-gateway.md), "
-                "then pass template= or set CUBE_MCP_TEMPLATE_ID",
-                resp.status_code,
-            )
+        create_timeout = _long_route_timeout(cfg.request_timeout, CREATE_REQUEST_TIMEOUT_S)
+        with requests.Session() as s:
+            for tpl in templates:
+                resp = s.post(
+                    f"{cfg.api_url}/sandboxes",
+                    json={**payload, "templateID": tpl, **kwargs},
+                    headers={"Content-Type": "application/json", **_auth_headers(cfg)},
+                    timeout=create_timeout,
+                )
+                if not (fallback and _is_template_not_found(resp)):
+                    break
+            else:
+                raise TemplateNotFoundError(
+                    f"no template for mcp: tried {', '.join(repr(t) for t in templates)}. "
+                    "Build a template that provides mcp-gateway (see docs/guide/mcp-gateway.md), "
+                    "then pass template= or set CUBE_MCP_TEMPLATE_ID",
+                    resp.status_code,
+                )
         _check_response(resp)
         sandbox = cls(resp.json(), config=cfg)
         if mcp is not None:

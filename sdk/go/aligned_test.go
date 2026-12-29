@@ -6,6 +6,7 @@ package cubesandbox
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"mime"
@@ -833,6 +834,65 @@ func TestForkReturnsErrorsWhenEveryForkFails(t *testing.T) {
 		if !ok || apiErr.RetCode != 130409 || apiErr.StatusCode != 0 {
 			t.Fatalf("fork error=%v, want APIError RetCode=130409 StatusCode=0", f.Err)
 		}
+	}
+}
+
+// Create must not inherit the short control-plane RequestTimeout: CubeAPI
+// allows up to 630s for cold sandbox creation.
+func TestCreateIgnoresShortControlRequestTimeout(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		time.Sleep(150 * time.Millisecond)
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusCreated)
+		fmt.Fprint(w, `{"sandboxID":"sb-slow-create","templateID":"tpl-test","domain":"cube.app"}`)
+	}))
+	defer server.Close()
+
+	client := NewClient(Config{APIURL: server.URL, TemplateID: "tpl-test", RequestTimeout: 50 * time.Millisecond})
+	sb, err := client.Create(context.Background(), CreateOptions{})
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	if sb.SandboxID != "sb-slow-create" {
+		t.Fatalf("SandboxID=%q, want sb-slow-create", sb.SandboxID)
+	}
+}
+
+func TestCreateRespectsCallerContextDeadline(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		time.Sleep(150 * time.Millisecond)
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusCreated)
+		fmt.Fprint(w, `{"sandboxID":"sb-ctx-create","templateID":"tpl-test","domain":"cube.app"}`)
+	}))
+	defer server.Close()
+
+	client := NewClient(Config{APIURL: server.URL, TemplateID: "tpl-test", RequestTimeout: 50 * time.Millisecond})
+
+	shortCtx, shortCancel := context.WithTimeout(context.Background(), 40*time.Millisecond)
+	defer shortCancel()
+	if _, err := client.Create(shortCtx, CreateOptions{}); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("short ctx Create err=%v, want context.DeadlineExceeded", err)
+	}
+
+	// A caller context deadline longer than RequestTimeout must not be preempted
+	// by controlHTTP.Timeout.
+	longCtx, longCancel := context.WithTimeout(context.Background(), 400*time.Millisecond)
+	defer longCancel()
+	if _, err := client.Create(longCtx, CreateOptions{}); err != nil {
+		t.Fatalf("long ctx Create err=%v, want nil", err)
+	}
+}
+
+func TestCreateTimeoutFloorHonorsLargerRequestTimeout(t *testing.T) {
+	if got := NewClient(Config{}).effectiveCreateTimeout(); got != createRequestTimeout {
+		t.Fatalf("default effectiveCreateTimeout=%v, want %v", got, createRequestTimeout)
+	}
+	if got := NewClient(Config{RequestTimeout: 5 * time.Second}).effectiveCreateTimeout(); got != createRequestTimeout {
+		t.Fatalf("short effectiveCreateTimeout=%v, want %v", got, createRequestTimeout)
+	}
+	if got := NewClient(Config{RequestTimeout: 900 * time.Second}).effectiveCreateTimeout(); got != 900*time.Second {
+		t.Fatalf("raised effectiveCreateTimeout=%v, want 900s", got)
 	}
 }
 

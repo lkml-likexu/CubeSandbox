@@ -13,7 +13,12 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"time"
 )
+
+// createRequestTimeout mirrors CubeAPI's CREATE_ROUTE_TIMEOUT (630s = 600s
+// CubeMaster budget + 30s CubeAPI buffer) plus 40s client headroom.
+const createRequestTimeout = 670 * time.Second
 
 type ClientOption func(*Client)
 
@@ -80,13 +85,22 @@ func (c *Client) Create(ctx context.Context, opts CreateOptions) (*Sandbox, erro
 			templates = append(templates, c.config.TemplateID)
 		}
 	}
+	createCtx := ctx
+	if _, ok := createCtx.Deadline(); !ok {
+		var cancel context.CancelFunc
+		createCtx, cancel = context.WithTimeout(createCtx, c.effectiveCreateTimeout())
+		defer cancel()
+	}
+	createHTTP := *c.controlHTTP
+	createHTTP.Timeout = 0
+
 	var sandbox Sandbox
 	if len(templates) == 0 {
-		err = c.doJSON(ctx, http.MethodPost, "/sandboxes", payload, &sandbox, http.StatusOK, http.StatusCreated)
+		err = c.doJSONWith(&createHTTP, createCtx, http.MethodPost, "/sandboxes", payload, &sandbox, http.StatusOK, http.StatusCreated)
 	}
 	for i, templateID := range templates {
 		payload["templateID"] = templateID
-		err = c.doJSON(ctx, http.MethodPost, "/sandboxes", payload, &sandbox, http.StatusOK, http.StatusCreated)
+		err = c.doJSONWith(&createHTTP, createCtx, http.MethodPost, "/sandboxes", payload, &sandbox, http.StatusOK, http.StatusCreated)
 		if err == nil || !errors.Is(err, ErrTemplateNotFound) {
 			break
 		}
@@ -279,6 +293,13 @@ func (c *Client) createPayload(opts CreateOptions) (map[string]any, error) {
 	}
 
 	return payload, nil
+}
+
+func (c *Client) effectiveCreateTimeout() time.Duration {
+	if c.config.RequestTimeout > createRequestTimeout {
+		return c.config.RequestTimeout
+	}
+	return createRequestTimeout
 }
 
 func (c *Client) attachSandbox(sandbox *Sandbox) {

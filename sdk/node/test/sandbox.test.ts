@@ -15,6 +15,7 @@ import {
   VolumeNotFoundError,
 } from "../src/exceptions.js";
 import { NEVER_TIMEOUT, Sandbox } from "../src/index.js";
+import { resolveCreateRequestTimeoutMs } from "../src/sandbox.js";
 import { stubCubeEnv } from "./_env.js";
 
 stubCubeEnv();
@@ -943,6 +944,34 @@ describe("control-plane request timeout", () => {
       requestTimeoutMs: 1000,
     });
     await expect(Sandbox.list(cfg)).resolves.toEqual([]);
+  });
+
+  it("does not abort a slow create on a tight requestTimeoutMs", async () => {
+    setHandler(async () => {
+      await new Promise((r) => setTimeout(r, 150));
+      return { status: 201, json: SANDBOX_DATA };
+    });
+    const cfg = new Config({
+      apiUrl: `http://127.0.0.1:${port}`,
+      templateId: "tpl-test",
+      proxyNodeIp: "127.0.0.1",
+      proxyPort: port,
+      sandboxDomain: DOMAIN,
+      requestTimeoutMs: 50,
+    });
+    const sb = await Sandbox.create({ config: cfg });
+    expect(sb.sandboxId).toBe(SANDBOX_ID);
+    sb.close();
+  });
+
+  it("floors create timeout at 670 s and honors larger finite budgets", () => {
+    expect(resolveCreateRequestTimeoutMs(30_000)).toBe(670_000);
+    expect(resolveCreateRequestTimeoutMs(50)).toBe(670_000);
+    expect(resolveCreateRequestTimeoutMs(0)).toBe(670_000);
+    expect(resolveCreateRequestTimeoutMs(-1)).toBe(670_000);
+    expect(resolveCreateRequestTimeoutMs(Number.NaN)).toBe(670_000);
+    expect(resolveCreateRequestTimeoutMs(Number.POSITIVE_INFINITY)).toBe(670_000);
+    expect(resolveCreateRequestTimeoutMs(900_000)).toBe(900_000);
   });
 });
 

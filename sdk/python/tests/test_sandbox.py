@@ -3785,21 +3785,24 @@ class TestControlPlaneTimeout:
     does the same, so a dropped ``timeout=`` regresses loudly.
 
     Long routes mirror CubeAPI's per-router budgets (``CubeAPI/src/routes.rs``):
-    pause/resume/connect sit on the 120 s router, create_snapshot/rollback and
-    template/snapshot deletes on the 240 s router. Each gets a
-    ``max(cfg.request_timeout, BUDGET)`` floor so a tight ``request_timeout``
-    never preempts a legitimately-slow op — mirroring ``Sandbox.fork``'s
+    sandbox create sits on the 630 s router, pause/resume/connect on the 150 s
+    router, and create_snapshot/rollback plus template/snapshot deletes on the
+    240 s router. Each gets a floor so a tight ``request_timeout`` never
+    preempts a legitimately-slow op — mirroring ``Sandbox.fork``'s
     ``FORK_REQUEST_TIMEOUT_S``. Fast routes pass ``cfg.request_timeout`` straight.
     """
 
-    SENTINEL = 7.0  # below both long-route floors, so max() picks the floor
+    SENTINEL = 7.0  # below all long-route floors, so the floor wins
 
     def _cfg(self) -> Config:
         return make_config(request_timeout=self.SENTINEL)
 
     @staticmethod
     def _expected(method: str, url: str) -> float:
-        # 120 s router (CubeAPI PAUSE_RESUME_ROUTE_TIMEOUT)
+        # 630 s router (CubeAPI CREATE_ROUTE_TIMEOUT)
+        if url.endswith("/sandboxes") and method == "post":
+            return 670.0
+        # 150 s router (CubeAPI PAUSE_RESUME_ROUTE_TIMEOUT)
         if url.endswith("/pause") or url.endswith("/resume") or url.endswith("/connect"):
             return 160.0
         # 240 s router (CubeAPI SNAPSHOT_LONG_ROUTE_TIMEOUT)
@@ -3900,6 +3903,7 @@ class TestControlPlaneTimeout:
         ]
         mocks = [p.start() for p in patches]
         try:
+            Sandbox.create(template="tpl-test", config=cfg)
             sb.pause(wait=False)
             sb.create_snapshot()
             sb.rollback("snap-1")
@@ -3911,6 +3915,37 @@ class TestControlPlaneTimeout:
         assert seen == {999.0}, (
             f"request_timeout above floors should pass through; saw {seen}"
         )
+
+    @pytest.mark.parametrize(
+        "request_timeout",
+        [30.0, 7.0, 0.0, -5.0, None, float("nan"), float("inf")],
+    )
+    def test_create_floors_default_short_and_non_finite_request_timeouts(
+        self, request_timeout
+    ):
+        cfg = make_config(request_timeout=request_timeout)
+        with patch("requests.Session.post", return_value=mock_response(SANDBOX_DATA, status=201)) as m:
+            Sandbox.create(template="tpl-test", config=cfg)
+        assert m.call_args.kwargs["timeout"] == 670.0
+
+    def test_create_mcp_fallback_uses_create_floor_and_does_not_retry_timeout(self):
+        import requests as _requests
+
+        cfg = make_config(template_id="tpl-fallback", request_timeout=5.0)
+        not_found = mock_response({"message": "template not found"}, status=404)
+        ok = mock_response(SANDBOX_DATA, status=201)
+        with patch("requests.Session.post", side_effect=[not_found, ok]) as post:
+            with patch.object(Sandbox, "_start_mcp_gateway"):
+                Sandbox.create(mcp={"duckduckgo": {}}, config=cfg)
+        assert [call.kwargs["timeout"] for call in post.call_args_list] == [670.0, 670.0]
+
+        with patch(
+            "requests.Session.post",
+            side_effect=_requests.exceptions.ReadTimeout("slow create timed out"),
+        ) as timed_out:
+            with pytest.raises(_requests.exceptions.ReadTimeout):
+                Sandbox.create(mcp={"duckduckgo": {}}, config=cfg)
+        assert timed_out.call_count == 1
 
 
 class TestRootfsResize:

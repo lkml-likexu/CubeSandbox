@@ -25,7 +25,12 @@ import {
 } from "./policy.js";
 import { Pty } from "./pty.js";
 import { createIdleTimeout, parseNdjsonStream, type RunCodeCallbacks } from "./stream.js";
-import { buildDataDispatcher, controlFetch, dataScheme } from "./transport.js";
+import {
+  buildDataDispatcher,
+  controlFetch,
+  dataScheme,
+  longControlDispatcher,
+} from "./transport.js";
 import {
   resolveVolumeId,
   serializeVolumeMounts,
@@ -222,8 +227,22 @@ export interface CreateSnapshotOptions {
 
 const VALID_ON_TIMEOUT = ["kill", "pause"] as const;
 
+/** Create request budget: CubeAPI's CREATE_ROUTE_TIMEOUT (630 s) plus headroom. */
+const CREATE_REQUEST_TIMEOUT_MS = 670_000;
+
 /** Fork request budget: CubeAPI's FORK_ROUTE_TIMEOUT (1560 s) plus headroom. */
 const FORK_REQUEST_TIMEOUT_MS = 1_600_000;
+
+/**
+ * Floor a long-route HTTP timeout at ``CREATE_REQUEST_TIMEOUT_MS`` while
+ * honoring larger finite caller budgets.
+ */
+export function resolveCreateRequestTimeoutMs(requestTimeoutMs: number): number {
+  if (!Number.isFinite(requestTimeoutMs)) {
+    return CREATE_REQUEST_TIMEOUT_MS;
+  }
+  return Math.max(CREATE_REQUEST_TIMEOUT_MS, requestTimeoutMs);
+}
 
 function serializeLifecycle(lifecycle: LifecycleOptions): Record<string, unknown> {
   const out: Record<string, unknown> = {};
@@ -566,12 +585,15 @@ export class Sandbox {
     if (normalizedRootfsSize !== undefined) {
       payload.rootfsSize = normalizedRootfsSize;
     }
+    const createTimeoutMs = resolveCreateRequestTimeoutMs(cfg.requestTimeoutMs);
     let resp: Response | undefined;
     for (const tpl of templates) {
       const attempt = await controlFetch(cfg, `${cfg.apiUrl}/sandboxes`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ ...payload, templateID: tpl, ...options.extra }),
+        signal: AbortSignal.timeout(createTimeoutMs),
+        dispatcher: longControlDispatcher(),
       });
       if (attempt.ok || !fallback) {
         resp = attempt;

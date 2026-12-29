@@ -51,6 +51,22 @@ export function dataScheme(config: Config): string {
   return config.proxyScheme || "http";
 }
 
+let sharedLongControlDispatcher: Dispatcher | undefined;
+
+/**
+ * Shared undici dispatcher for long control-plane routes (e.g. sandbox create)
+ * whose budget exceeds undici's 300 s default ``headersTimeout``. Disabling
+ * undici's header/body timers lets the route's ``AbortSignal.timeout`` own the
+ * overall deadline while keeping undici's default connect timeout intact.
+ */
+export function longControlDispatcher(): Dispatcher {
+  sharedLongControlDispatcher ??= new Agent({
+    headersTimeout: 0,
+    bodyTimeout: 0,
+  });
+  return sharedLongControlDispatcher;
+}
+
 /**
  * Perform a management-plane (CubeAPI) request with an overall timeout derived
  * from ``config.requestTimeoutMs`` (default 30s). Mirrors the Go SDK's
