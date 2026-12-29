@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"net"
 	"strconv"
 	"time"
@@ -196,16 +197,20 @@ func ensureMinimumRemaining(ctx context.Context, req *types.SetTimeoutRequest) (
 func syncNodeIdleTimerFromStore(ctx context.Context, sandboxID, nodeID, nodeIP, instanceType string) {
 	rows, err := lookupPolicies(ctx, []string{sandboxID})
 	if err != nil {
+		log.G(ctx).Warnf("idle_sync skipped: lookup policy failed sandbox=%s node=%s: %v", sandboxID, nodeID, err)
 		return
 	}
 	pol, ok := rows[sandboxID]
 	if !ok || pol.PolicyID == "" {
+		log.G(ctx).Warnf("idle_sync skipped: idle policy not found sandbox=%s node=%s", sandboxID, nodeID)
 		return
 	}
 	if instanceType == "" {
 		instanceType = pol.InstanceType
 	}
-	_ = syncNodeIdleTimer(ctx, sandboxID, nodeID, nodeIP, instanceType, pol.PolicyID, pol.TimeoutSeconds)
+	if err := syncNodeIdleTimer(ctx, sandboxID, nodeID, nodeIP, instanceType, pol.PolicyID, pol.TimeoutSeconds); err != nil {
+		log.G(ctx).Warnf("idle_sync push failed sandbox=%s node=%s policy=%s: %v", sandboxID, nodeID, pol.PolicyID, err)
+	}
 }
 
 func syncNodeIdleTimer(ctx context.Context, sandboxID, nodeID, nodeIP, instanceType, policyID string, timeoutSeconds int) error {
@@ -337,7 +342,90 @@ func resolveResumeTimeoutSeconds(ctx context.Context, req *types.UpdateRequest) 
 	return seconds, nil
 }
 
+// preservesResumeDeadline reports whether a resume request explicitly asks to
+// keep the stored absolute deadline unchanged (Timeout == 0) rather than
+// opening a fresh timeout window (Timeout == nil or non-zero).
+func preservesResumeDeadline(req *types.UpdateRequest) bool {
+	return req != nil && req.Timeout != nil && *req.Timeout == 0
+}
+
+func remainingTimeoutSeconds(endAtMs, nowMs int64) int {
+	if endAtMs <= nowMs {
+		return 0
+	}
+	remMs := endAtMs - nowMs
+	secs := (remMs + 999) / 1000
+	if secs > int64(math.MaxInt) {
+		return math.MaxInt
+	}
+	return int(secs)
+}
+
+// ensurePreservedResumePolicy verifies an authoritative idle policy exists when
+// resuming with Timeout == 0, upgrading importable legacy rows without moving
+// their stored EndAt. Fails closed when the store or policy is unavailable.
+func ensurePreservedResumePolicy(ctx context.Context, sandboxID string) (IdlePolicy, error) {
+	p := getTimeoutProvider()
+	if p == nil {
+		return IdlePolicy{}, errors.New("idle policy store unavailable")
+	}
+	rows, err := p.LookupIdlePolicies(ctx, []string{sandboxID})
+	if err != nil {
+		return IdlePolicy{}, err
+	}
+	pol, ok := rows[sandboxID]
+	if !ok || pol.PolicyID == "" {
+		upgraded, upErr := p.UpgradeIdlePolicy(ctx, sandboxID)
+		if upErr != nil {
+			return IdlePolicy{}, upErr
+		}
+		if upgraded.PolicyID == "" {
+			return IdlePolicy{}, errors.New("idle policy not found")
+		}
+		pol = upgraded
+	}
+	if pol.TimeoutSeconds < types.NeverTimeout {
+		return IdlePolicy{}, errors.New("idle policy not found")
+	}
+	return pol, nil
+}
+
+// resolvePreservedResumePolicy loads (or upgrades) the stored IdlePolicy and
+// computes the timer value stamped onto Cubelet Create annotations for a
+// Timeout == 0 resume:
+//   - NeverTimeout (-1) remains -1 so Cubelet never expires the sandbox.
+//   - Finite policies with a stored EndAt stamp ceil((EndAt-now)/1000) (clamped
+//     at 0 if already past EndAt) with the existing PolicyID so Cubelet's idle
+//     timer expires at the preserved EndAt and matches ProcessIdleCandidate.
+//   - Without an EndAt projection, falls back to pol.TimeoutSeconds.
+func resolvePreservedResumePolicy(ctx context.Context, sandboxID string) (IdlePolicy, int, error) {
+	pol, err := ensurePreservedResumePolicy(ctx, sandboxID)
+	if err != nil {
+		return IdlePolicy{}, 0, err
+	}
+	if pol.TimeoutSeconds == types.NeverTimeout {
+		return pol, types.NeverTimeout, nil
+	}
+	deadlines, err := getTimeoutProvider().LookupDeadlines(ctx, []string{sandboxID})
+	if err != nil {
+		return IdlePolicy{}, 0, err
+	}
+	if info := deadlines[sandboxID]; info.Found && info.EndAtMs > 0 {
+		return pol, remainingTimeoutSeconds(info.EndAtMs, time.Now().UnixMilli()), nil
+	}
+	return pol, pol.TimeoutSeconds, nil
+}
+
 func rebaseResumePolicy(ctx context.Context, req *types.UpdateRequest) error {
+	// An explicit zero means preserve the stored deadline exactly. Refreshing
+	// with the stored window would rebase EndAt to now+window and introduce a
+	// pause-duration drift. Still verify/upgrade the stored policy so resume
+	// fails closed when the policy store or row is unavailable; a nil timeout
+	// keeps the historical behavior of opening a fresh stored window.
+	if preservesResumeDeadline(req) {
+		_, err := ensurePreservedResumePolicy(ctx, req.SandboxID)
+		return err
+	}
 	seconds, err := resolveResumeTimeoutSeconds(ctx, req)
 	if err != nil {
 		return err

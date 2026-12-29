@@ -432,6 +432,9 @@ type mockTimeoutProvider struct {
 	returnEndAt        int64
 	returnEndAts       map[string]int64
 	returnDeadlines    map[string]DeadlineInfo
+	returnPolicies     map[string]IdlePolicy
+	upgradePolicy      IdlePolicy
+	upgradeCalls       int
 	returnErr          error
 	lookupCalls        int
 	batchLookupCalls   int
@@ -469,12 +472,31 @@ func (m *mockTimeoutProvider) LookupDeadlines(ctx context.Context, sandboxIDs []
 	return out, m.returnErr
 }
 
-func (m *mockTimeoutProvider) LookupIdlePolicies(context.Context, []string) (map[string]IdlePolicy, error) {
-	return map[string]IdlePolicy{}, m.returnErr
+func (m *mockTimeoutProvider) LookupIdlePolicies(_ context.Context, ids []string) (map[string]IdlePolicy, error) {
+	if m.returnErr != nil {
+		return nil, m.returnErr
+	}
+	out := make(map[string]IdlePolicy, len(ids))
+	for _, id := range ids {
+		if p, ok := m.returnPolicies[id]; ok {
+			out[id] = p
+		}
+	}
+	return out, nil
 }
 
-func (m *mockTimeoutProvider) UpgradeIdlePolicy(context.Context, string) (IdlePolicy, error) {
-	return IdlePolicy{}, m.returnErr
+func (m *mockTimeoutProvider) UpgradeIdlePolicy(_ context.Context, sandboxID string) (IdlePolicy, error) {
+	m.upgradeCalls++
+	if m.returnErr != nil {
+		return IdlePolicy{}, m.returnErr
+	}
+	if m.upgradePolicy.PolicyID != "" {
+		if m.returnPolicies == nil {
+			m.returnPolicies = map[string]IdlePolicy{}
+		}
+		m.returnPolicies[sandboxID] = m.upgradePolicy
+	}
+	return m.upgradePolicy, nil
 }
 
 func TestSetTimeoutWithInstalledProviderAllowsNeverTimeout(t *testing.T) {

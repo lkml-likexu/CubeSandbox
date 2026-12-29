@@ -730,7 +730,13 @@ func resumeFromPauseSnapshot(ctx context.Context, req *types.UpdateRequest, host
 		excluded       []string
 	)
 	resumeTimeout, hasResumeTimeout := 0, false
-	if secs, tErr := resolveResumeTimeoutSeconds(ctx, req); tErr == nil {
+	if preservesResumeDeadline(req) {
+		if pol, secs, tErr := resolvePreservedResumePolicy(ctx, req.SandboxID); tErr == nil {
+			resumeTimeout = secs
+			hasResumeTimeout = true
+			resumePolicyID = pol.PolicyID
+		}
+	} else if secs, tErr := resolveResumeTimeoutSeconds(ctx, req); tErr == nil {
 		resumeTimeout = secs
 		hasResumeTimeout = true
 		resumePolicyID = uuid.NewString()

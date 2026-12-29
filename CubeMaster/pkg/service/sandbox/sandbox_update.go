@@ -60,6 +60,11 @@ func Update(ctx context.Context, req *types.UpdateRequest) (rsp *types.Res) {
 		rsp.Ret.RetMsg = "timeout must be >= -1 (use -1 for never timeout)"
 		return
 	}
+	if req.Action == "resume" && req.MinimumRemaining && preservesResumeDeadline(req) {
+		rsp.Ret.RetCode = int(errorcode.ErrorCode_MasterParamsError)
+		rsp.Ret.RetMsg = "minimum_remaining requires a positive timeout or -1"
+		return
+	}
 	if err := validateDistributionScope(req.DistributionScope); err != nil {
 		rsp.Ret.RetCode = int(errorcode.ErrorCode_MasterParamsError)
 		rsp.Ret.RetMsg = err.Error()

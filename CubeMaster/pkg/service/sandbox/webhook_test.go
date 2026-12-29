@@ -328,8 +328,12 @@ func (p *resumeTimeoutProvider) LookupDeadlines(_ context.Context, ids []string)
 	}
 	return out, nil
 }
-func (p *resumeTimeoutProvider) LookupIdlePolicies(context.Context, []string) (map[string]IdlePolicy, error) {
-	return map[string]IdlePolicy{}, nil
+func (p *resumeTimeoutProvider) LookupIdlePolicies(_ context.Context, ids []string) (map[string]IdlePolicy, error) {
+	out := make(map[string]IdlePolicy, len(ids))
+	for _, id := range ids {
+		out[id] = IdlePolicy{SandboxID: id, PolicyID: "pol-" + id, TimeoutSeconds: 60}
+	}
+	return out, nil
 }
 func (p *resumeTimeoutProvider) UpgradeIdlePolicy(context.Context, string) (IdlePolicy, error) {
 	return IdlePolicy{}, nil
@@ -371,8 +375,17 @@ func TestPauseResumeNotificationFailureIsolation(t *testing.T) {
 
 func TestUpdateDetachedCancellationAndResumeTimeout(t *testing.T) {
 	for _, action := range []string{"pause", "resume"} {
-		for _, timeout := range []*int{nil, types.TimeoutPtr(0), types.TimeoutPtr(5), types.TimeoutPtr(-1)} {
-			t.Run(action, func(t *testing.T) {
+		for _, tc := range []struct {
+			label   string
+			timeout *int
+		}{
+			{"nil", nil},
+			{"0", types.TimeoutPtr(0)},
+			{"5", types.TimeoutPtr(5)},
+			{"-1", types.TimeoutPtr(-1)},
+		} {
+			timeout := tc.timeout
+			t.Run(action+"/timeout="+tc.label, func(t *testing.T) {
 				buffer := lifecycleBuffer(t)
 				if action == "pause" {
 					patchPauseDependencies(t, "", "jfs")
@@ -405,7 +418,7 @@ func TestUpdateDetachedCancellationAndResumeTimeout(t *testing.T) {
 					kind = webhook.TypeResumed
 				}
 				readLifecycleEvent(t, buffer, kind)
-				if action == "resume" {
+				if action == "resume" && (timeout == nil || *timeout != 0) {
 					require.Equal(t, []webhook.Origin{webhook.OriginLifecycle}, provider.seen)
 				} else {
 					require.Empty(t, provider.seen)
