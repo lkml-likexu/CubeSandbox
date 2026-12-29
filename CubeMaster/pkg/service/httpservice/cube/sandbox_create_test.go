@@ -6,6 +6,11 @@ package cube
 
 import (
 	"context"
+	"github.com/gin-gonic/gin"
+	"time"
+	"net/http"
+	"net"
+	"encoding/json"
 	"net/http/httptest"
 	"strings"
 	"sync"
@@ -450,4 +455,56 @@ func TestCreateSandboxRegistersSnapshotRefBeforeReturning(t *testing.T) {
 			assert.Equal(t, tc.wantCalls, calls, "registration must finish before the handler returns")
 		})
 	}
+}
+
+func TestCreateSandboxGinHandlerExtendsWriteDeadline(t *testing.T) {
+	oldDeal, oldRun := createSandboxDealCubeboxCreateReqWithTemplateFn, createSandboxRunFn
+	t.Cleanup(func() {
+		createSandboxDealCubeboxCreateReqWithTemplateFn, createSandboxRunFn = oldDeal, oldRun
+	})
+	patches := gomonkey.NewPatches()
+	defer patches.Reset()
+	patches.ApplyFunc(runInsReq2Affinity, func(ctx context.Context, _ *types.CreateCubeSandboxReq) (context.Context, error) { return ctx, nil })
+	createSandboxDealCubeboxCreateReqWithTemplateFn = func(context.Context, *types.CreateCubeSandboxReq) error { return nil }
+	createSandboxRunFn = func(context.Context, *types.CreateCubeSandboxReq) *types.CreateCubeSandboxRes {
+		time.Sleep(150 * time.Millisecond)
+		return &types.CreateCubeSandboxRes{
+			RequestID: "req-slow-write",
+			SandboxID: "sb-slow-write",
+			Ret:       &types.Ret{RetCode: int(errorcode.ErrorCode_Success), RetMsg: "success"},
+		}
+	}
+
+	gin.SetMode(gin.TestMode)
+	router := gin.New()
+	router.Use(func(c *gin.Context) {
+		c.Request = c.Request.WithContext(CubeLog.WithRequestTrace(c.Request.Context(), &CubeLog.RequestTrace{}))
+		c.Next()
+	})
+	router.POST("/cube/sandbox", createSandboxGinHandler)
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	srv := &http.Server{
+		Handler:      router,
+		WriteTimeout: 50 * time.Millisecond,
+	}
+	go func() { _ = srv.Serve(ln) }()
+	t.Cleanup(func() { _ = srv.Close() })
+
+	resp, err := http.Post("http://"+ln.Addr().String()+"/cube/sandbox", "application/json", strings.NewReader(`{"requestID":"req-slow-write","instanceType":"cubebox"}`))
+	if err != nil {
+		t.Fatalf("POST /cube/sandbox failed past server WriteTimeout: %v", err)
+	}
+	defer resp.Body.Close()
+
+	assert.Equal(t, http.StatusOK, resp.StatusCode)
+	var body types.CreateCubeSandboxRes
+	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	assert.Equal(t, int(errorcode.ErrorCode_Success), body.Ret.RetCode)
+	assert.Equal(t, "sb-slow-write", body.SandboxID)
 }

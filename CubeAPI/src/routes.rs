@@ -13,7 +13,7 @@ use tower_http::{
     compression::CompressionLayer,
     cors::CorsLayer,
     request_id::{MakeRequestUuid, SetRequestIdLayer},
-    timeout::TimeoutLayer,
+    timeout::{RequestBodyTimeoutLayer, TimeoutLayer},
     trace::TraceLayer,
 };
 
@@ -24,6 +24,14 @@ use crate::{
 };
 
 const DEFAULT_ROUTE_TIMEOUT: Duration = Duration::from_secs(30);
+const REQUEST_BODY_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// CubeMaster permits create to run for 600 seconds. Keep the HTTP envelope
+/// slightly wider so CubeMaster, rather than CubeAPI, owns the operation timeout.
+const CUBEMASTER_CREATE_TIMEOUT: Duration = Duration::from_secs(600);
+const CREATE_ROUTE_TIMEOUT_BUFFER: Duration = Duration::from_secs(30);
+const CREATE_ROUTE_TIMEOUT: Duration =
+    CUBEMASTER_CREATE_TIMEOUT.saturating_add(CREATE_ROUTE_TIMEOUT_BUFFER);
 
 /// Pause / Resume / Connect share Master↔Cubelet Pause budget
 /// (`pauseCubeletRPCTimeout` = 120s).
@@ -38,7 +46,34 @@ const SNAPSHOT_LONG_ROUTE_TIMEOUT: Duration = Duration::from_secs(240);
 /// Fork = snapshot + derive fan-out on CubeMaster.
 const FORK_ROUTE_TIMEOUT: Duration = Duration::from_secs(1560);
 
+#[derive(Clone, Copy, Debug)]
+struct RouteTimeouts {
+    standard: Duration,
+    create: Duration,
+    pause_resume: Duration,
+    snapshot_long: Duration,
+    fork: Duration,
+    request_body: Duration,
+}
+
+impl Default for RouteTimeouts {
+    fn default() -> Self {
+        Self {
+            standard: DEFAULT_ROUTE_TIMEOUT,
+            create: CREATE_ROUTE_TIMEOUT,
+            pause_resume: PAUSE_RESUME_ROUTE_TIMEOUT,
+            snapshot_long: SNAPSHOT_LONG_ROUTE_TIMEOUT,
+            fork: FORK_ROUTE_TIMEOUT,
+            request_body: REQUEST_BODY_TIMEOUT,
+        }
+    }
+}
+
 pub fn build_router(state: AppState) -> Router {
+    build_router_with_timeouts(state, RouteTimeouts::default())
+}
+
+fn build_router_with_timeouts(state: AppState, timeouts: RouteTimeouts) -> Router {
     let auth_configured = state
         .config
         .auth_callback_url
@@ -52,27 +87,40 @@ pub fn build_router(state: AppState) -> Router {
 
     let standard_router = apply_http_layers(
         Router::new().merge(build_e2b_router(&state, auth_configured)),
-        DEFAULT_ROUTE_TIMEOUT,
+        timeouts.standard,
+        timeouts.request_body,
+    );
+    let create_router = apply_http_layers(
+        Router::new().merge(build_e2b_create_router(&state, auth_configured)),
+        timeouts.create,
+        timeouts.request_body,
     );
     let pause_resume_router = apply_http_layers(
         Router::new().merge(build_e2b_pause_resume_router(&state, auth_configured)),
-        PAUSE_RESUME_ROUTE_TIMEOUT,
+        timeouts.pause_resume,
+        timeouts.request_body,
     );
     let snapshot_long_router = apply_http_layers(
         Router::new().merge(build_e2b_snapshot_long_router(&state, auth_configured)),
-        SNAPSHOT_LONG_ROUTE_TIMEOUT,
+        timeouts.snapshot_long,
+        timeouts.request_body,
     );
     let fork_router = apply_http_layers(
         Router::new().merge(build_fork_routes(&state, auth_configured)),
-        FORK_ROUTE_TIMEOUT,
+        timeouts.fork,
+        timeouts.request_body,
     );
 
+    // Axum keeps the last merged router's default fallback (405 / 404).
+    // Merge standard_router last so unmatched methods on shared paths like
+    // /sandboxes do not inherit a long-route timeout.
     // Assign the request ID before tracing the full request.
     Router::new()
-        .merge(standard_router)
-        .merge(pause_resume_router)
-        .merge(snapshot_long_router)
         .merge(fork_router)
+        .merge(snapshot_long_router)
+        .merge(pause_resume_router)
+        .merge(create_router)
+        .merge(standard_router)
         .with_state(state)
         .layer(middleware::from_fn(crate::metrics::http_metrics_layer))
         .layer(middleware::from_fn(crate::telemetry::layer))
@@ -95,12 +143,18 @@ fn build_e2b_snapshot_long_router(state: &AppState, auth_configured: bool) -> Ro
         .merge(build_long_template_routes(state, auth_configured))
 }
 
+fn build_e2b_create_router(state: &AppState, auth_configured: bool) -> Router<AppState> {
+    let routes = Router::new()
+        .route("/sandboxes", post(sandboxes::create_sandbox))
+        .route("/v2/sandboxes", post(sandboxes::create_sandbox_v2));
+
+    with_auth_and_rate_limit(routes, state, auth_configured)
+}
+
 fn build_sandbox_routes(state: &AppState, auth_configured: bool) -> Router<AppState> {
     let routes = Router::new()
         .route("/sandboxes", get(sandboxes::list_sandboxes))
-        .route("/sandboxes", post(sandboxes::create_sandbox))
         .route("/v2/sandboxes", get(sandboxes::list_sandboxes_v2))
-        .route("/v2/sandboxes", post(sandboxes::create_sandbox_v2))
         .route("/sandboxes/:sandboxID", get(sandboxes::get_sandbox))
         .route(
             "/sandboxes/:sandboxID/exposed-ports/:containerPort",
@@ -278,11 +332,17 @@ fn with_auth_and_rate_limit(
     }
 }
 
-fn apply_http_layers(router: Router<AppState>, timeout: Duration) -> Router<AppState> {
+fn apply_http_layers(
+    router: Router<AppState>,
+    timeout: Duration,
+    request_body_timeout: Duration,
+) -> Router<AppState> {
     router.layer(
         ServiceBuilder::new()
             .layer(TraceLayer::new_for_http())
             .layer(TimeoutLayer::new(timeout))
+            .layer(RequestBodyTimeoutLayer::new(request_body_timeout))
+            .map_request(|req: axum::http::Request<_>| req.map(axum::body::Body::new))
             .layer(CompressionLayer::new())
             .layer(CorsLayer::permissive()),
     )
@@ -304,6 +364,164 @@ mod tests {
     };
     use axum_test::TestServer;
     use serde_json::Value;
+
+    #[test]
+    fn create_route_timeout_covers_cubemaster_budget() {
+        assert_eq!(
+            super::CREATE_ROUTE_TIMEOUT,
+            super::CUBEMASTER_CREATE_TIMEOUT + super::CREATE_ROUTE_TIMEOUT_BUFFER
+        );
+        assert!(super::CREATE_ROUTE_TIMEOUT > super::DEFAULT_ROUTE_TIMEOUT);
+    }
+
+    #[tokio::test]
+    async fn create_routes_survive_past_standard_timeout_while_list_times_out() {
+        use std::time::Duration;
+
+        async fn slow_create() -> Json<Value> {
+            tokio::time::sleep(Duration::from_millis(150)).await;
+            Json(serde_json::json!({
+                "RequestID": "req-create",
+                "sandbox_id": "sb-slow-create",
+                "ret": { "ret_code": 0, "ret_msg": "success" },
+                "ext_info": {}
+            }))
+        }
+
+        async fn slow_list() -> Json<Value> {
+            tokio::time::sleep(Duration::from_millis(150)).await;
+            Json(serde_json::json!({
+                "RequestID": "req-list",
+                "sandboxes": [],
+                "ret": { "ret_code": 0, "ret_msg": "success" }
+            }))
+        }
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("mock CubeMaster listener should bind");
+        let address = listener.local_addr().expect("mock CubeMaster address");
+        tokio::spawn(async move {
+            axum::serve(
+                listener,
+                Router::new()
+                    .route("/cube/sandbox", post(slow_create))
+                    .route("/cube/sandbox/list", post(slow_list)),
+            )
+            .await
+            .expect("mock CubeMaster server should run");
+        });
+
+        let mut config = ServerConfig::default();
+        config.cubemaster_url = format!("http://{address}");
+        let state = AppState::new(config, arc(NoopLogger)).await;
+        let timeouts = super::RouteTimeouts {
+            standard: Duration::from_millis(50),
+            create: Duration::from_millis(500),
+            ..super::RouteTimeouts::default()
+        };
+        let server = TestServer::new(super::build_router_with_timeouts(state, timeouts))
+            .expect("router should build");
+
+        for path in ["/sandboxes", "/v2/sandboxes"] {
+            let create_resp = server
+                .post(path)
+                .json(&serde_json::json!({ "templateID": "base" }))
+                .await;
+            assert_eq!(
+                create_resp.status_code(),
+                StatusCode::CREATED,
+                "POST {path} must succeed past standard timeout"
+            );
+
+            let list_resp = server.get(path).await;
+            assert_eq!(
+                list_resp.status_code(),
+                StatusCode::REQUEST_TIMEOUT,
+                "GET {path} must keep the standard timeout"
+            );
+
+            let method_not_allowed = server.put(path).await;
+            assert_eq!(
+                method_not_allowed.status_code(),
+                StatusCode::METHOD_NOT_ALLOWED,
+                "PUT {path} must still return 405"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn create_routes_enforce_api_key_auth() {
+        let mut config = ServerConfig::default();
+        config.cubemaster_url = "http://127.0.0.1:9".to_string();
+        config.cube_api_key = Some("secret-key".to_string());
+        let state = AppState::new(config, arc(NoopLogger)).await;
+        let server = TestServer::new(build_router(state)).expect("router should build");
+
+        for path in ["/sandboxes", "/v2/sandboxes"] {
+            let resp = server
+                .post(path)
+                .json(&serde_json::json!({ "templateID": "base" }))
+                .await;
+            assert_eq!(
+                resp.status_code(),
+                StatusCode::UNAUTHORIZED,
+                "unauthenticated POST {path} must return 401"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn create_route_times_out_stalled_request_body_before_route_timeout() {
+        use std::time::Duration;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let mut config = ServerConfig::default();
+        config.cubemaster_url = "http://127.0.0.1:9".to_string();
+        let state = AppState::new(config, arc(NoopLogger)).await;
+        let timeouts = super::RouteTimeouts {
+            create: Duration::from_secs(5),
+            request_body: Duration::from_millis(50),
+            ..super::RouteTimeouts::default()
+        };
+        let app = super::build_router_with_timeouts(state, timeouts);
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("listener should bind");
+        let addr = listener.local_addr().expect("local addr");
+        tokio::spawn(async move {
+            axum::serve(listener, app).await.expect("server should run");
+        });
+
+        let mut stream = tokio::net::TcpStream::connect(addr)
+            .await
+            .expect("connect to test server");
+        let started = std::time::Instant::now();
+        stream
+            .write_all(
+                b"POST /sandboxes HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: 100\r\n\r\n{\"templateID\":",
+            )
+            .await
+            .expect("write partial request");
+
+        let mut buf = vec![0u8; 1024];
+        let n = tokio::time::timeout(Duration::from_secs(1), stream.read(&mut buf))
+            .await
+            .expect("stalled body must fail well before 5s create route timeout")
+            .expect("read response");
+        assert!(n > 0, "expected HTTP error response");
+        let resp = String::from_utf8_lossy(&buf[..n]);
+        assert!(
+            resp.starts_with("HTTP/1.1 4"),
+            "expected 4xx response for timed-out body, got: {resp}"
+        );
+        assert!(
+            started.elapsed() < Duration::from_secs(1),
+            "slow body took {:?}",
+            started.elapsed()
+        );
+    }
 
     async fn test_server() -> TestServer {
         let mut config = ServerConfig::default();

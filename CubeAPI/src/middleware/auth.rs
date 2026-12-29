@@ -8,6 +8,11 @@ use axum::{
     middleware::Next,
     response::Response,
 };
+use std::time::Duration;
+
+/// Bound external auth callbacks so a hung auth service cannot occupy a
+/// long-lived route (such as 630s sandbox create) until the route timeout fires.
+const AUTH_CALLBACK_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Auth credential extracted from the request headers.
 #[derive(Debug)]
@@ -81,6 +86,15 @@ pub async fn unified_auth(
     request: Request,
     next: Next,
 ) -> Result<Response, AppError> {
+    unified_auth_with_timeout(state, request, next, AUTH_CALLBACK_TIMEOUT).await
+}
+
+async fn unified_auth_with_timeout(
+    state: AppState,
+    request: Request,
+    next: Next,
+    callback_timeout: Duration,
+) -> Result<Response, AppError> {
     // Mode 1: callback auth — if a callback URL is configured, forward the
     // credential and let the external system decide.
     let callback_url = match state.config.auth_callback_url.as_deref() {
@@ -152,7 +166,11 @@ pub async fn unified_auth(
         AuthCredential::ApiKey(key) => req_builder.header("X-API-Key", key.as_str()),
     };
 
-    let callback_resp = req_builder.send().await.map_err(|e| {
+    let callback_resp = req_builder
+        .timeout(callback_timeout)
+        .send()
+        .await
+        .map_err(|e| {
         crate::metrics::inc_auth_failure("callback_error");
         tracing::error!(error = %e, callback_url = %callback_url, "auth callback request failed");
         AppError::Internal(anyhow::anyhow!("Auth callback unreachable: {}", e))
@@ -465,5 +483,51 @@ mod tests {
     async fn simple_key_empty_passthrough() {
         let server = build_test_server_with_api_key("").await;
         server.get("/sandboxes/abc").await.assert_status_ok();
+    }
+
+    /// A hung auth callback must time out promptly rather than stalling a long route.
+    #[tokio::test]
+    async fn callback_timeout_fails_promptly() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let app = Router::new().route(
+            "/auth",
+            any(|| async {
+                tokio::time::sleep(Duration::from_millis(300)).await;
+                StatusCode::OK
+            }),
+        );
+        tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+
+        let mut config = ServerConfig::default();
+        config.auth_callback_url = Some(format!("http://{addr}/auth"));
+        let state = AppState::new(config, arc(NoopLogger)).await;
+        let router = Router::new()
+            .route("/sandboxes", any(|| async { "ok" }))
+            .layer(axum::middleware::from_fn_with_state(
+                state.clone(),
+                |State(state): State<AppState>, req: Request, next: Next| async move {
+                    unified_auth_with_timeout(state, req, next, Duration::from_millis(50)).await
+                },
+            ))
+            .with_state(state);
+        let server = TestServer::new(router).unwrap();
+
+        let started = std::time::Instant::now();
+        let resp = server
+            .post("/sandboxes")
+            .add_header(
+                axum::http::header::HeaderName::from_static("x-api-key"),
+                axum::http::HeaderValue::from_static("test-key"),
+            )
+            .await;
+        resp.assert_status(StatusCode::INTERNAL_SERVER_ERROR);
+        assert!(
+            started.elapsed() < Duration::from_millis(250),
+            "hung auth callback took {:?}",
+            started.elapsed()
+        );
     }
 }
