@@ -30,7 +30,9 @@ RUN groupadd --system --gid 8049 cube-proxy && \
 	chown -R cube-proxy:cube-proxy /data/log/cube-egress
 
 WORKDIR /usr/local/openresty/nginx/
-COPY --chmod=0644 lua/ /usr/local/openresty/nginx/lua/
+COPY lua/ /usr/local/openresty/nginx/lua/
+RUN chmod 0755 /usr/local/openresty/nginx/lua && \
+	chmod 0644 /usr/local/openresty/nginx/lua/*.lua
 COPY nginx.conf /usr/local/openresty/nginx/conf/nginx.conf
 COPY start.sh /usr/local/openresty/nginx/sbin/start.sh
 
