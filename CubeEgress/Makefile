@@ -41,6 +41,18 @@ test-websocket: build
 		-v "$(CURDIR):/workspace:ro" -w /workspace \
 		$(IMAGE_LOCAL):$(IMAGE_TAG)-$(ARCH) tests/websocket_test.sh
 
+.PHONY: check-image-permissions
+check-image-permissions:
+	$(Q)docker run --rm --user 8049:8049 --entrypoint /bin/sh \
+		$(IMAGE_LOCAL):$(IMAGE_TAG)-$(ARCH) -c 'set -eu; \
+			found=0; \
+			for f in /usr/local/openresty/nginx/lua/*.lua; do \
+				[ -e "$$f" ] || continue; \
+				found=1; \
+				[ -f "$$f" ] && [ -r "$$f" ] || { echo "unreadable Lua module: $$f" >&2; exit 1; }; \
+			done; \
+			[ "$$found" -eq 1 ] || { echo "no CubeEgress Lua modules found" >&2; exit 1; }'
+
 .PHONY: build
 build:
 	$(call msg,BUILD IMAGE $(IMAGE_LOCAL):$(IMAGE_TAG)-$(ARCH))
@@ -51,6 +63,7 @@ build:
 		--build-arg CUBE_BUILD_TIME=$(CUBE_BUILD_TIME) \
 		-t $(IMAGE_LOCAL):$(IMAGE_TAG)-$(ARCH) \
 		.
+	$(Q)$(MAKE) check-image-permissions
 
 # Push the architecture-specific image to all registries.
 # Run `make push` on an amd64 host, then again on an arm64 host.
