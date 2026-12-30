@@ -756,6 +756,7 @@ def test_fractional_boot_cpu_with_max_cpu_1000m_allows_quota_raise(
             _delete_template_with_retry(template_id, cfg)
 
 
+@pytest.mark.exclusive_global_state
 def test_resized_sandbox_lifecycle_snapshot_rollback_clone_scale_and_pause(
     sdk_backend,
     sdk_e2e_config,
@@ -867,6 +868,7 @@ def test_resized_sandbox_lifecycle_snapshot_rollback_clone_scale_and_pause(
             _delete_snapshot_with_retry(snap_id, cfg)
 
 
+@pytest.mark.exclusive_global_state
 def test_resized_sandbox_restart_preserves_resources_for_pause_and_snapshot(
     sdk_backend,
     sdk_e2e_config,
@@ -952,6 +954,7 @@ def test_resized_sandbox_restart_preserves_resources_for_pause_and_snapshot(
             _delete_snapshot_with_retry(snap_id, cfg)
 
 
+@pytest.mark.exclusive_global_state
 def test_resized_sandbox_poststart_hook_uses_resized_cgroup_limits(
     sdk_backend,
     sdk_e2e_config,

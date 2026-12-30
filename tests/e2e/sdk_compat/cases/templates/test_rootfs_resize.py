@@ -473,6 +473,7 @@ def test_create_rejects_invalid_and_shrink_rootfs_size(
     )
 
 
+@pytest.mark.exclusive_global_state
 def test_create_baseline_equal_and_resized_rootfs(
     sdk_backend,
     sdk_e2e_config,
@@ -552,6 +553,7 @@ def test_create_baseline_equal_and_resized_rootfs(
             _safe_kill_sandbox(sb)
 
 
+@pytest.mark.exclusive_global_state
 def test_resized_rootfs_preserved_across_pause_and_resume(
     sdk_backend,
     sdk_e2e_config,
